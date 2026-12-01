@@ -13,6 +13,7 @@
 
 #include <linux/module.h>
 #include <linux/types.h>
+#include <linux/delay.h>
 #include <linux/errno.h>
 #include <linux/dma-mapping.h>
 #include <linux/kernel.h>
@@ -21,6 +22,7 @@
 #include <linux/skbuff.h>
 #include <linux/init.h>
 #include <linux/interrupt.h>
+#include <linux/irqdomain.h>
 #include <linux/mm.h>
 #include <linux/pm.h>
 #include <linux/ethtool.h>
@@ -450,6 +452,28 @@ ibmveth_enable_irq(struct ibmveth_adapter *adapter, int queue_index)
 }
 
 /**
+ * ibmveth_dispose_subordinate_irq_mappings - Drop subordinate virq mappings
+ * @adapter: ibmveth adapter structure
+ *
+ * Subordinate queues get mappings from irq_create_mapping() during PHYP
+ * registration; queue 0 uses netdev->irq and is left alone. Call after
+ * free_irq(), or after a registration failure that may have mapped only
+ * some of the queues.
+ */
+static void
+ibmveth_dispose_subordinate_irq_mappings(struct ibmveth_adapter *adapter)
+{
+	int i;
+
+	for (i = 1; i < adapter->num_rx_queues; i++) {
+		if (adapter->queue_irq[i]) {
+			irq_dispose_mapping(adapter->queue_irq[i]);
+			adapter->queue_irq[i] = 0;
+		}
+	}
+}
+
+/**
  * ibmveth_setup_rx_interrupts - Register IRQs and enable NAPI
  * @adapter: ibmveth adapter structure
  *
@@ -493,7 +517,7 @@ err_free_irqs:
  *
  * Mask, napi_disable, wait for the poll tail, remask, then free_irq.
  * napi_disable() does not wait past napi_complete_done(), which can
- * unmask.
+ * unmask. Then dispose of the subordinate queues' IRQ mappings.
  */
 static void
 ibmveth_cleanup_rx_interrupts(struct ibmveth_adapter *adapter)
@@ -517,6 +541,8 @@ ibmveth_cleanup_rx_interrupts(struct ibmveth_adapter *adapter)
 
 	for (i = 0; i < adapter->num_rx_queues; i++)
 		free_irq(adapter->queue_irq[i], &adapter->napi[i]);
+
+	ibmveth_dispose_subordinate_irq_mappings(adapter);
 }
 
 /**
@@ -782,6 +808,10 @@ hcall_failure:
 static void ibmveth_update_rx_no_buffer(struct ibmveth_adapter *adapter)
 {
 	__be64 *p;
+
+	/* NULL after ibmveth_leak_rx_memory(). */
+	if (!adapter->buffer_list_addr[0])
+		return;
 
 	p = adapter->buffer_list_addr[0] + 4096 - 8;
 	adapter->rx_no_buffer = be64_to_cpup(p);
@@ -1229,11 +1259,48 @@ retry:
 }
 
 /**
+ * ibmveth_leak_rx_memory - Keep the RX memory PHYP may still own
+ * @adapter: ibmveth adapter structure
+ *
+ * Forgets each queue's ring, buffer list and pool buffers and the filter
+ * list without unmapping or freeing them, so the free paths skip them
+ * and their TCEs are not reused by later mappings.
+ */
+static void ibmveth_leak_rx_memory(struct ibmveth_adapter *adapter)
+{
+	struct ibmveth_buff_pool *pool;
+	int i, j;
+
+	netdev_err(adapter->netdev, "leaking RX memory of %d queues\n",
+		   adapter->num_rx_queues);
+
+	for (i = 0; i < adapter->num_rx_queues; i++) {
+		adapter->rx_queue[i].queue_addr = NULL;
+		adapter->buffer_list_addr[i] = NULL;
+		adapter->buffer_list_dma[i] = 0;
+		for (j = 0; j < IBMVETH_NUM_BUFF_POOLS; j++) {
+			pool = &adapter->rx_buff_pool[i][j];
+			pool->free_map = NULL;
+			pool->dma_addr = NULL;
+			pool->skbuff = NULL;
+		}
+	}
+	adapter->filter_list_addr = NULL;
+	adapter->filter_list_dma = 0;
+}
+
+/**
  * ibmveth_free_all_queues - Free all RX queues at once
  * @adapter: ibmveth adapter structure
  *
- * Issues one H_FREE_LOGICAL_LAN. A failure is logged; the caller still
- * frees the RX memory, as close() always has.
+ * Issues one H_FREE_LOGICAL_LAN, which frees the logical LAN and every
+ * RX queue registered under it. Past busy, PHYP fails it only with
+ * H_PARAMETER, when no LAN is registered, and the caller then frees the
+ * RX memory. On any other failure in multi-queue mode the RX memory is
+ * leaked instead. Single-queue mode frees it, as close() always has:
+ * CMO partitions are single-queue and must not keep it mapped at
+ * remove, and the unmap clears the adapter's TCEs before the pages are
+ * freed.
  */
 static void ibmveth_free_all_queues(struct ibmveth_adapter *adapter)
 {
@@ -1243,6 +1310,68 @@ static void ibmveth_free_all_queues(struct ibmveth_adapter *adapter)
 	if (lpar_rc != H_SUCCESS)
 		netdev_err(adapter->netdev,
 			   "h_free_logical_lan failed: %ld\n", lpar_rc);
+
+	if (lpar_rc != H_SUCCESS && lpar_rc != H_PARAMETER &&
+	    adapter->multi_queue)
+		ibmveth_leak_rx_memory(adapter);
+}
+
+/**
+ * ibmveth_register_rx_queue - Register one subordinate RX queue
+ * @adapter: ibmveth adapter structure
+ * @queue_idx: RX queue index (1..N-1)
+ *
+ * Registers the queue with H_REG_LOGICAL_LAN_QUEUE and maps its interrupt.
+ * Only called in multi-queue mode, which probe enables only on firmware
+ * with MQ support; PowerVM blocks Live Partition Migration to a host
+ * without it. On failure the caller frees every queue with
+ * H_FREE_LOGICAL_LAN.
+ *
+ * Return: 0 on success, -ENOMEM if the interrupt cannot be mapped,
+ *         -EIO if H_REG_LOGICAL_LAN_QUEUE fails
+ */
+static int ibmveth_register_rx_queue(struct ibmveth_adapter *adapter,
+				     int queue_idx)
+{
+	struct ibmveth_rx_q *rxq = &adapter->rx_queue[queue_idx];
+	unsigned long bl = adapter->buffer_list_dma[queue_idx];
+	unsigned long ua = adapter->vdev->unit_address;
+	union ibmveth_buf_desc rxq_desc;
+	unsigned long handle, hwirq;
+	unsigned int virq;
+	long lpar_rc;
+
+	rxq_desc.fields.flags_len = IBMVETH_BUF_VALID | rxq->queue_len;
+	rxq_desc.fields.address = rxq->queue_dma;
+
+	do {
+		lpar_rc = h_register_logical_lan_queue(ua, bl, rxq_desc.desc,
+						       &handle, &hwirq);
+		if (H_IS_LONG_BUSY(lpar_rc)) {
+			msleep(get_longbusy_msecs(lpar_rc));
+			lpar_rc = H_BUSY;
+		} else if (lpar_rc == H_BUSY) {
+			cond_resched();
+		}
+	} while (lpar_rc == H_BUSY);
+	if (lpar_rc != H_SUCCESS) {
+		netdev_err(adapter->netdev,
+			   "h_register_logical_lan_queue failed for queue %d: %ld\n",
+			   queue_idx, lpar_rc);
+		return -EIO;
+	}
+
+	virq = irq_create_mapping(NULL, hwirq);
+	if (!virq) {
+		netdev_err(adapter->netdev,
+			   "failed to map IRQ for queue %d (hwirq=%lu)\n",
+			   queue_idx, hwirq);
+		return -ENOMEM;
+	}
+
+	adapter->queue_handle[queue_idx] = handle;
+	adapter->queue_irq[queue_idx] = virq;
+	return 0;
 }
 
 /**
@@ -1250,9 +1379,11 @@ static void ibmveth_free_all_queues(struct ibmveth_adapter *adapter)
  * @adapter: ibmveth adapter structure
  * @mac_address: MAC address for device registration
  *
- * Registers queue 0 with H_REGISTER_LOGICAL_LAN.
+ * Registers queue 0 via ibmveth_register_logical_lan(), then subordinate
+ * queues 1..N-1 when multi-queue mode is enabled.
  *
- * Return: 0 on success, -ENONET if queue 0 registration fails
+ * Return: 0 on success, -ENONET if queue 0 registration fails,
+ *         or the error from ibmveth_register_rx_queue()
  */
 static int
 ibmveth_register_rx_queues(struct ibmveth_adapter *adapter, u64 mac_address)
@@ -1260,6 +1391,8 @@ ibmveth_register_rx_queues(struct ibmveth_adapter *adapter, u64 mac_address)
 	struct net_device *netdev = adapter->netdev;
 	union ibmveth_buf_desc rxq_desc;
 	long lpar_rc;
+	unsigned int num;
+	int i, rc;
 
 	rxq_desc.fields.flags_len = IBMVETH_BUF_VALID |
 				    adapter->rx_queue[0].queue_len;
@@ -1280,7 +1413,22 @@ ibmveth_register_rx_queues(struct ibmveth_adapter *adapter, u64 mac_address)
 		return -ENONET;
 	}
 
+	num = adapter->num_rx_queues;
+	if (num == 1 || !adapter->multi_queue)
+		return 0;
+
+	for (i = 1; i < num; i++) {
+		rc = ibmveth_register_rx_queue(adapter, i);
+		if (rc)
+			goto err_unregister;
+	}
+
 	return 0;
+
+err_unregister:
+	ibmveth_dispose_subordinate_irq_mappings(adapter);
+	ibmveth_free_all_queues(adapter);
+	return rc;
 }
 
 static int ibmveth_open(struct net_device *netdev)
@@ -1332,7 +1480,7 @@ static int ibmveth_open(struct net_device *netdev)
 	 */
 	rc = ibmveth_setup_rx_interrupts(adapter);
 	if (rc)
-		goto out_free_all_queues;
+		goto out_unregister_queues;
 
 	netdev_dbg(netdev, "initial replenish cycle\n");
 	ibmveth_schedule_rx_queue(adapter, 0);
@@ -1349,7 +1497,8 @@ static int ibmveth_open(struct net_device *netdev)
 
 	return 0;
 
-out_free_all_queues:
+out_unregister_queues:
+	ibmveth_dispose_subordinate_irq_mappings(adapter);
 	ibmveth_free_all_queues(adapter);
 out_free_buffer_pools:
 	ibmveth_free_buffer_pools(adapter);
