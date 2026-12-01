@@ -33,6 +33,7 @@ To fix this, process a pending MP_FASTCLOSE before the close, if the
 socket is still in use.
 
 Fixes: 27e5ccc2d5a5 ("mptcp: fix dangling connection hang-up")
+Reviewed-by: Geliang Tang <geliang@kernel.org>
 Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
 ---
 v2: new, for an issue causing a flaky selftest
