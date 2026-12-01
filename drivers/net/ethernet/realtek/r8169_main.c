@@ -6420,7 +6420,7 @@ static void rtl_mac_link_down(struct phylink_config *config, unsigned int mode,
 						  phylink_config);
 
 	tp->speed = SPEED_UNKNOWN;
-	pm_runtime_idle(tp_to_dev(tp));
+	pm_runtime_put(tp_to_dev(tp));
 }
 
 static void rtl_mac_link_up(struct phylink_config *config,
@@ -6446,7 +6446,7 @@ static void rtl_mac_link_up(struct phylink_config *config,
 	 * handles it automatically based on PHY result; if autoneg is OFF,
 	 * hardware forces pause to be disabled. No software override exists.
 	 */
-	pm_request_resume(d);
+	pm_runtime_get(d);
 }
 
 static struct phylink_pcs *rtl_mac_select_pcs(struct phylink_config *config,
