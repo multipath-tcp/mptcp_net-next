@@ -438,22 +438,29 @@ static u32 ionic_fec_type_to_ethtool(u8 fec_type)
 	}
 }
 
+static void ionic_get_fec_modes(const struct ionic_port_info *port_info,
+				u32 *fec, u32 *active_fec)
+{
+	u8 fec_type;
+
+	if (READ_ONCE(port_info->config.an_enable)) {
+		*fec = ETHTOOL_FEC_AUTO;
+		fec_type = READ_ONCE(port_info->status.fec_type);
+		*active_fec = ionic_fec_type_to_ethtool(fec_type);
+	} else {
+		fec_type = READ_ONCE(port_info->config.fec_type);
+		*fec = ionic_fec_type_to_ethtool(fec_type);
+		*active_fec = *fec;
+	}
+}
+
 static int ionic_get_fecparam(struct net_device *netdev,
 			      struct ethtool_fecparam *fec)
 {
-	struct ionic_port_info *port_info;
-	struct ionic_lif *lif;
-	u8 config_fec_type;
+	struct ionic_lif *lif = netdev_priv(netdev);
 
-	lif = netdev_priv(netdev);
-	port_info = lif->ionic->idev.port_info;
-	config_fec_type = port_info->config.fec_type;
-
-	fec->active_fec = ionic_fec_type_to_ethtool(config_fec_type);
-	if (port_info->config.an_enable)
-		fec->fec = ETHTOOL_FEC_AUTO;
-	else
-		fec->fec = ionic_fec_type_to_ethtool(config_fec_type);
+	ionic_get_fec_modes(lif->ionic->idev.port_info, &fec->fec,
+			    &fec->active_fec);
 
 	return 0;
 }
