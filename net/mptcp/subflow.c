@@ -829,6 +829,18 @@ static void subflow_ulp_fallback(struct sock *sk,
 	mptcp_subflow_ops_undo_override(sk);
 }
 
+void mptcp_subflow_free_ctx_rcu(struct rcu_head *head)
+{
+	struct mptcp_subflow_context *ctx =
+		container_of(head, struct mptcp_subflow_context, rcu);
+	struct sock *conn = READ_ONCE(ctx->conn);
+
+	if (conn)
+		sock_put(conn);
+
+	kfree(ctx);
+}
+
 void mptcp_subflow_drop_ctx(struct sock *ssk)
 {
 	struct mptcp_subflow_context *ctx = mptcp_subflow_ctx(ssk);
@@ -836,12 +848,9 @@ void mptcp_subflow_drop_ctx(struct sock *ssk)
 	if (!ctx)
 		return;
 
-	list_del(&mptcp_subflow_ctx(ssk)->node);
-	if (inet_csk(ssk)->icsk_ulp_ops) {
+	list_del(&ctx->node);
+	if (inet_csk(ssk)->icsk_ulp_ops)
 		subflow_ulp_fallback(ssk, ctx);
-		if (ctx->conn)
-			sock_put(ctx->conn);
-	}
 
 	mptcp_subflow_free_ctx(ctx);
 }
@@ -936,6 +945,7 @@ create_child:
 
 	if (child && *own_req) {
 		struct mptcp_subflow_context *ctx = mptcp_subflow_ctx(child);
+		struct sock *conn;
 
 		tcp_rsk(req)->drop_req = false;
 
@@ -966,14 +976,16 @@ create_child:
 		ctx->setsockopt_seq = listener->setsockopt_seq;
 
 		if (ctx->mp_capable) {
-			ctx->conn = mptcp_sk_clone_init(listener->conn, &mp_opt, child, req);
-			if (!ctx->conn) {
+			conn = mptcp_sk_clone_init(listener->conn, &mp_opt, child, req);
+			if (!conn) {
 				fallback = true;
 				goto fallback;
 			}
 
+			/* Publish the initialized parent socket to lockless readers. */
+			smp_store_release(&ctx->conn, conn);
 			ctx->subflow_id = 1;
-			owner = mptcp_sk(ctx->conn);
+			owner = mptcp_sk(conn);
 
 			if (mp_opt.deny_join_id0)
 				WRITE_ONCE(owner->pm.remote_deny_join_id0, true);
@@ -1008,7 +1020,8 @@ create_child:
 
 			/* move the msk reference ownership to the subflow */
 			WRITE_ONCE(subflow_req->msk, NULL);
-			ctx->conn = (struct sock *)owner;
+			/* Publish the parent socket to lockless readers. */
+			smp_store_release(&ctx->conn, (struct sock *)owner);
 
 			if (subflow_use_different_sport(owner, sk)) {
 				pr_debug("ack inet_sport=%d %d\n",
@@ -1936,7 +1949,8 @@ int mptcp_subflow_create_socket(struct sock *sk, unsigned short family,
 
 	*new_sock = sf;
 	sock_hold(sk);
-	subflow->conn = sk;
+	/* Publish the parent socket after taking its reference. */
+	smp_store_release(&subflow->conn, sk);
 	mptcp_subflow_ops_override(sf->sk);
 
 	return 0;
@@ -1957,6 +1971,7 @@ static struct mptcp_subflow_context *subflow_create_ctx(struct sock *sk,
 	if (!ctx)
 		return NULL;
 
+	/* Publish the context for lockless BPF readers. */
 	rcu_assign_pointer(icsk->icsk_ulp_data, ctx);
 	INIT_LIST_HEAD(&ctx->node);
 	INIT_LIST_HEAD(&ctx->delegated_node);
@@ -2145,9 +2160,10 @@ static void subflow_ulp_release(struct sock *ssk)
 		if (!release && !test_and_set_bit(MPTCP_WORK_CLOSE_SUBFLOW,
 						  &mptcp_sk(sk)->flags))
 			mptcp_schedule_work(sk);
-		sock_put(sk);
+
 	}
 
+	mptcp_subflow_tcp_fallback(ssk, ctx);
 	mptcp_subflow_ops_undo_override(ssk);
 	if (release)
 		mptcp_subflow_free_ctx(ctx);

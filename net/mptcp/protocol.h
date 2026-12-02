@@ -667,7 +667,7 @@ mptcp_subflow_ctx(const struct sock *sk)
 {
 	const struct inet_connection_sock *icsk = inet_csk(sk);
 
-	/* Use RCU on icsk_ulp_data only for sock diag code */
+	/* Lockless readers, such as BPF and sock diag, use RCU. */
 	return (__force struct mptcp_subflow_context *)icsk->icsk_ulp_data;
 }
 
@@ -822,14 +822,23 @@ mptcp_subflow_delegated_next(struct mptcp_delegated_action *delegated)
 	return ret;
 }
 
+void mptcp_subflow_free_ctx_rcu(struct rcu_head *head);
+
 static inline void mptcp_subflow_free_ctx(struct mptcp_subflow_context *subflow)
 {
+	struct sock *ssk = subflow->tcp_sock;
+	struct inet_connection_sock *icsk = inet_csk(ssk);
 	long old = set_mask_bits(&subflow->delegated_status, 0,
 				 BIT(MPTCP_DELEGATE_DEAD));
 
-	/* a scheduled subflow is owned by mptcp_napi_poll(), which will free it */
+	if (rcu_access_pointer(icsk->icsk_ulp_data) == subflow) {
+		rcu_assign_pointer(icsk->icsk_ulp_data, NULL);
+		WRITE_ONCE(tcp_sk(ssk)->is_mptcp, 0);
+	}
+
+	/* A scheduled subflow is retired by mptcp_napi_poll(). */
 	if (!(old & BIT(MPTCP_DELEGATE_SCHEDULED)))
-		kfree_rcu(subflow, rcu);
+		call_rcu(&subflow->rcu, mptcp_subflow_free_ctx_rcu);
 }
 
 void __mptcp_inherit_memcg(struct sock *sk, struct sock *ssk, gfp_t gfp);
