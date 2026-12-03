@@ -548,7 +548,8 @@ static void u32_remove_hw_knode(struct tcf_proto *tp, struct tc_u_knode *n,
 }
 
 static int u32_replace_hw_knode(struct tcf_proto *tp, struct tc_u_knode *n,
-				u32 flags, struct netlink_ext_ack *extack)
+				u32 flags, bool new_handle,
+				struct netlink_ext_ack *extack)
 {
 	struct tc_u_hnode *ht = rtnl_dereference(n->ht_down);
 	struct tcf_block *block = tp->chain->block;
@@ -576,7 +577,11 @@ static int u32_replace_hw_knode(struct tcf_proto *tp, struct tc_u_knode *n,
 	err = tc_setup_cb_add(block, tp, TC_SETUP_CLSU32, &cls_u32, skip_sw,
 			      &n->flags, &n->in_hw_count, true);
 	if (err) {
-		u32_remove_hw_knode(tp, n, NULL);
+		if (new_handle)
+			u32_remove_hw_knode(tp, n, NULL);
+		else if (!block->nooffloaddevcnt)
+			NL_SET_ERR_MSG_WEAK_MOD(extack,
+						"Replace failed, hardware rollback was skipped");
 		return err;
 	}
 
@@ -951,7 +956,7 @@ static int u32_change(struct net *net, struct sk_buff *in_skb,
 
 		u32_bind_filter(tp, new, base, tb);
 
-		err = u32_replace_hw_knode(tp, new, flags, extack);
+		err = u32_replace_hw_knode(tp, new, flags, false, extack);
 		if (err) {
 			u32_unbind_filter(tp, new, tb);
 			__u32_destroy_key(new);
@@ -1189,7 +1194,7 @@ static int u32_change(struct net *net, struct sk_buff *in_skb,
 		struct tc_u_knode __rcu **ins;
 		struct tc_u_knode *pins;
 
-		err = u32_replace_hw_knode(tp, n, flags, extack);
+		err = u32_replace_hw_knode(tp, n, flags, true, extack);
 		if (err)
 			goto errunbind;
 
