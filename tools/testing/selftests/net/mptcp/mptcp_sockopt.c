@@ -26,6 +26,7 @@
 
 #include <linux/tcp.h>
 #include <linux/compiler.h>
+#include <linux/kernel.h>
 
 static int pf = AF_INET;
 
@@ -705,22 +706,49 @@ static int xaccept(int s)
 	return fd;
 }
 
-static int server(int pipefd)
+static void test_mixed_accept(int listener, const char *addr, const char *port)
 {
-	int fd = -1, r;
+	static const int protos[] = { IPPROTO_MPTCP, IPPROTO_TCP, IPPROTO_MPTCP };
+	int clients[ARRAY_SIZE(protos)], accepted[ARRAY_SIZE(protos)];
+	size_t i;
 
-	switch (pf) {
-	case AF_INET:
-		fd = sock_listen_mptcp("127.0.0.1", "15432");
-		break;
-	case AF_INET6:
-		fd = sock_listen_mptcp("::1", "15432");
-		break;
-	default:
-		xerror("Unknown pf %d\n", pf);
-		break;
+	for (i = 0; i < ARRAY_SIZE(protos); i++) {
+		char tag = 'A' + i;
+
+		clients[i] = sock_connect_mptcp(addr, port, protos[i]);
+		accepted[i] = xaccept(listener);
+		if (write(clients[i], &tag, 1) != 1)
+			die_perror("write client tag");
 	}
 
+	/* Check each child while the negotiated and fallback sockets coexist. */
+	for (i = 0; i < ARRAY_SIZE(protos); i++) {
+		int proto;
+		socklen_t len = sizeof(proto);
+		char tag;
+
+		if (getsockopt(accepted[i], SOL_SOCKET, SO_PROTOCOL, &proto, &len))
+			die_perror("getsockopt SO_PROTOCOL");
+		if (proto != protos[i])
+			xerror("accept %zu: got protocol %d, expected %d", i, proto, protos[i]);
+
+		if (read(accepted[i], &tag, 1) != 1 || tag != 'A' + i)
+			xerror("accept %zu: did not receive its client tag", i);
+	}
+
+	for (i = 0; i < ARRAY_SIZE(protos); i++) {
+		close(accepted[i]);
+		close(clients[i]);
+	}
+}
+
+static int server(int pipefd)
+{
+	const char *addr = pf == AF_INET6 ? "::1" : "127.0.0.1";
+	const char *port = "15432";
+	int fd, r;
+
+	fd = sock_listen_mptcp(addr, port);
 	r = write(pipefd, "conn", 4);
 	assert(r == 4);
 
@@ -728,6 +756,7 @@ static int server(int pipefd)
 	r = xaccept(fd);
 
 	process_one_client(r, pipefd);
+	test_mixed_accept(fd, addr, port);
 
 	close(fd);
 	return 0;
