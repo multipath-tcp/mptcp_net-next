@@ -457,6 +457,7 @@ nfp_ccm_mbox_unlink_unlock(struct nfp_net *nn, struct sk_buff *skb,
 
 	nn_dp_warn(&nn->dp, "time out waiting for mbox response to 0x%02x\n",
 		   type);
+	dev_kfree_skb_any(skb);
 	return -ETIMEDOUT;
 }
 
@@ -576,10 +577,7 @@ int __nfp_ccm_mbox_communicate(struct nfp_net *nn, struct sk_buff *skb,
 		if (!nfp_ccm_mbox_is_first(nn, skb)) {
 			WARN_ON(!to);
 
-			err = nfp_ccm_mbox_unlink_unlock(nn, skb, type);
-			if (err)
-				goto err_free_skb;
-			return 0;
+			return nfp_ccm_mbox_unlink_unlock(nn, skb, type);
 		}
 	}
 
