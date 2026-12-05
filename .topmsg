@@ -1,2 +1,22 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-use-SOCK_DONE-in-mptcp_inq_hint
+From: Geliang Tang <tanggeliang@kylinos.cn>
+Subject: [PATCH] mptcp: use SOCK_DONE in mptcp_inq_hint
+
+mptcp_inq_hint() checks sk_state == TCP_CLOSE and RCV_SHUTDOWN to
+decide whether to return a non-zero hint when the receive queue is
+empty. Switch to sock_flag(sk, SOCK_DONE) to align with tcp_inq_hint().
+
+SOCK_DONE is set when a peer DATA_FIN or fallback FIN is received, in
+mptcp_check_data_fin() and __mptcp_subflow_error_report(). It is not
+set by __mptcp_close() or local shutdown(SHUT_RD), so on an empty
+receive queue after a local shutdown, on a closed or unconnected socket,
+or after an abortive close without a prior DATA_FIN, mptcp_inq_hint()
+now returns 0 instead of 1.
+
+This has been reproduced with a new Packetdrill test, checking
+TCP_CM_INQ when reading the last data, after a fallback to TCP, and a
+reset:
+
+  fallback_rst.pkt:26: runtime error in recvmsg call: Bad data in cmsg 0: expected=0 actual=1
+
+Signed-off-by: Geliang Tang <tanggeliang@kylinos.cn>
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
