@@ -1335,6 +1335,7 @@ struct mptcp_sendmsg_info {
 	u16 sent;
 	unsigned int flags;
 	bool data_lock_held;
+	bool app_limited;
 };
 
 static size_t mptcp_check_allowed_size(const struct mptcp_sock *msk,
@@ -1577,6 +1578,12 @@ alloc_skb:
 		return -ENOMEM;
 	}
 	copy = avail;
+
+	if (info->app_limited && subflow->check_app_limited &&
+	    !zero_window_probe) {
+		tcp_rate_check_app_limited(ssk);
+		subflow->check_app_limited = false;
+	}
 
 	if (can_coalesce) {
 		skb_frag_size_add(&skb_shinfo(skb)->frags[i - 1], copy);
@@ -1852,12 +1859,14 @@ out:
 	return err;
 }
 
-void __mptcp_push_pending(struct sock *sk, unsigned int flags)
+void __mptcp_push_pending(struct sock *sk, unsigned int flags,
+			  bool app_limited)
 {
 	struct sock *prev_ssk = NULL, *ssk = NULL;
 	struct mptcp_sock *msk = mptcp_sk(sk);
 	struct mptcp_sendmsg_info info = {
-				.flags = flags,
+		.flags = flags,
+		.app_limited = app_limited,
 	};
 	bool copied = false;
 	int push_count = 1;
@@ -2112,9 +2121,39 @@ static void mptcp_rps_record_subflows(const struct mptcp_sock *msk)
 	}
 }
 
+static bool mptcp_rate_check_app_limited(struct sock *sk)
+{
+	struct mptcp_sock *msk = mptcp_sk(sk);
+	struct mptcp_subflow_context *subflow;
+	bool app_limited;
+
+	if (msk->write_seq != msk->snd_nxt || mptcp_send_head(sk) ||
+	    test_bit(MPTCP_WORK_RTX, &msk->flags))
+		return false;
+
+	mptcp_data_lock(sk);
+	app_limited = !test_bit(MPTCP_RETRANSMIT, &msk->cb_flags) &&
+		      !(msk->recovery &&
+			before64(msk->snd_una, msk->recovery_snd_nxt)) &&
+		      (__mptcp_check_fallback(msk) ||
+		       after64(mptcp_wnd_end(msk), msk->snd_nxt));
+	mptcp_data_unlock(sk);
+	if (!app_limited)
+		return false;
+
+	mptcp_for_each_subflow(msk, subflow) {
+		struct sock *ssk = mptcp_subflow_tcp_sock(subflow);
+
+		subflow->check_app_limited = sk_wmem_alloc_get(ssk) <
+					     SKB_TRUESIZE(1);
+	}
+	return true;
+}
+
 static int mptcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 {
 	struct mptcp_sock *msk = mptcp_sk(sk);
+	bool app_limited = false;
 	struct page_frag *pfrag;
 	size_t copied = 0;
 	int ret = 0;
@@ -2151,6 +2190,10 @@ static int mptcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 	ret = -EPIPE;
 	if (unlikely(READ_ONCE(sk->sk_err) || (sk->sk_shutdown & SEND_SHUTDOWN)))
 		goto do_error;
+
+	/* is sending application-limited? */
+	if (msg_data_left(msg))
+		app_limited = mptcp_rate_check_app_limited(sk);
 
 	pfrag = sk_page_frag(sk);
 
@@ -2223,7 +2266,8 @@ static int mptcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 
 wait_for_memory:
 		sk_set_nospace(sk);
-		__mptcp_push_pending(sk, msg->msg_flags);
+		__mptcp_push_pending(sk, msg->msg_flags, app_limited);
+		app_limited = false;
 		ret = sk_stream_wait_memory(sk, &timeo);
 		if (ret)
 			goto do_error;
@@ -2237,7 +2281,7 @@ wait_for_memory:
 			if (dfrag)
 				dfrag->eor = 1;
 		}
-		__mptcp_push_pending(sk, msg->msg_flags);
+		__mptcp_push_pending(sk, msg->msg_flags, app_limited);
 	}
 
 out:
@@ -2246,7 +2290,7 @@ out:
 
 do_error:
 	if (copied) {
-		__mptcp_push_pending(sk, msg->msg_flags);
+		__mptcp_push_pending(sk, msg->msg_flags, app_limited);
 		goto out;
 	}
 
@@ -2863,7 +2907,7 @@ out_release:
 out:
 	__mptcp_sync_sndbuf(sk);
 	if (need_push)
-		__mptcp_push_pending(sk, 0);
+		__mptcp_push_pending(sk, 0, false);
 
 	/* Catch every 'all subflows closed' scenario, including peers silently
 	 * closing them, e.g. due to timeout.
@@ -3400,7 +3444,7 @@ static void mptcp_worker(struct work_struct *work)
 
 	if (mptcp_close_tout_expired(sk) && mptcp_orphan_keep(sk)) {
 		mptcp_start_tout_timer(sk);
-		__mptcp_push_pending(sk, 0);
+		__mptcp_push_pending(sk, 0, false);
 	}
 
 	/* TCP will close the subflow, as with its own orphans */
@@ -4154,7 +4198,7 @@ static void mptcp_release_cb(struct sock *sk)
 		if (flags & BIT(MPTCP_FLUSH_JOIN_LIST))
 			__mptcp_flush_join_list(sk, &join_list);
 		if (flags & BIT(MPTCP_PUSH_PENDING))
-			__mptcp_push_pending(sk, 0);
+			__mptcp_push_pending(sk, 0, false);
 		if (flags & BIT(MPTCP_RETRANSMIT))
 			__mptcp_retrans(sk);
 		if (spool_bl && __mptcp_move_skbs(sk, &skbs, &moved)) {

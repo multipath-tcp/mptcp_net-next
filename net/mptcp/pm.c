@@ -1113,7 +1113,7 @@ mptcp_pm_subflow_chk_stale(const struct mptcp_sock *msk, struct sock *ssk)
 			 * we can possibly use backup subflows now, and subflow selection
 			 * is cheap under the msk socket lock
 			 */
-			__mptcp_push_pending(sk, 0);
+			__mptcp_push_pending(sk, 0, false);
 			return;
 		}
 	}
