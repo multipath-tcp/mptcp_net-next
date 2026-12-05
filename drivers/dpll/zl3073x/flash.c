@@ -551,6 +551,11 @@ int zl3073x_flash_mode_enter(struct zl3073x_dev *zldev, const void *util_ptr,
 	zl3073x_devlink_flash_notify(zldev, "Prepare flash mode", "utility",
 				     0, 0);
 
+	/* The device stops normal firmware processing, the cached state
+	 * becomes stale.
+	 */
+	zldev->state_valid = false;
+
 	/* Execure pre-load sequence */
 	rc = zl3073x_write_hwreg_seq(zldev, pre_seq, ARRAY_SIZE(pre_seq));
 	if (rc) {
