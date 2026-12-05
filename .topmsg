@@ -1,2 +1,22 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-add-missing-memory-barriers-for-rcv_data_fin_seq
+From: Geliang Tang <tanggeliang@kylinos.cn>
+Subject: [PATCH] mptcp: add missing memory barriers for rcv_data_fin_seq
+
+mptcp_update_rcv_data_fin() writes rcv_data_fin_seq before setting
+rcv_data_fin, but there is no write barrier to ensure the ordering
+is visible to concurrent readers.
+
+mptcp_pending_data_fin() checks rcv_data_fin and then reads
+rcv_data_fin_seq, but has no read barrier. On weakly-ordered
+architectures, the reader could observe rcv_data_fin == 1 with a
+stale rcv_data_fin_seq. Since the workqueue guarantees ordering
+between mptcp_update_rcv_data_fin() and the worker that calls
+mptcp_check_data_fin(), the worst case for opportunistic readers
+is a short delay until the worker runs.
+
+Add smp_wmb() in mptcp_update_rcv_data_fin() between the two writes
+and a matching smp_rmb() in mptcp_pending_data_fin() between the
+two reads.
+
+Fixes: 3721b9b64676 ("mptcp: Track received DATA_FIN sequence number and add related helpers")
+Signed-off-by: Geliang Tang <tanggeliang@kylinos.cn>
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
