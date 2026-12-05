@@ -1,1 +1,1 @@
-t/selftests-mptcp-print-stats-before-socket-closure
+t/mptcp-use-SOCK_DONE-in-mptcp_inq_hint
