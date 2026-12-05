@@ -1,2 +1,38 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-fix-TFO-SIOCINQ-overflow-in-mptcp_inq_hint
+From: Geliang Tang <tanggeliang@kylinos.cn>
+Subject: [PATCH] mptcp: fix TFO SIOCINQ overflow in mptcp_inq_hint
+
+On passive TFO, the map_seq of the skb carrying the data from the SYN is
+set to -skb->len, computed on 32 bits, then shifted by ack_seq at the
+3rd ACK until commit f03afb3aeb9d ("mptcp: drop
+__mptcp_fastopen_gen_msk_ackseq()"). Either way, "ack_seq - map_seq" in
+mptcp_inq_hint() is above INT_MAX while this skb is queued, and
+SIOCINQ/FIONREAD/TCP_CM_INQ report INT_MAX. Since commit 7272d8131a9d
+("mptcp: add receive queue awareness in tcp_rcv_space_adjust()"), this
+also affects the receive buffer autotuning, in mptcp_rcv_space_adjust().
+
+This has been reproduced with a new Packetdrill test, checking SIOCINQ
+after the 3rd ACK, while the data received in the SYN are still queued:
+
+  server-tfo-inq.pkt:17: runtime error in ioctl call: Bad ioctl optval: expected: 500 actual: 2147483647
+
+Use mptcp_data_avail() (bytes_received - bytes_consumed) instead. With
+it, the DATA_FIN is no longer counted while data are queued: SIOCINQ
+then reports the number of bytes to read, as TCP does. TCP_CM_INQ, using
+the same helper, no longer counts it either in this case, unlike TCP.
+
+Counting the DATA_FIN in TCP_CM_INQ requires more modifications, which
+will be done in net-next. Omitting it for the moment is fine: the hint
+is only one byte lower than with TCP while data are queued, and it still
+reports 1 once only the DATA_FIN is left, as TCP does to tell userspace
+to continue reading until the EOF.
+
+Note for the backports: a conflict is expected in v6.6, because commit
+9426ce476a70 ("mptcp: annotate lockless access for RX path fields") is
+not in this version. It can be resolved by using mptcp_data_avail() the
+same way: this helper and the accounting of the TFO data are available
+there too.
+
+Fixes: 36b122baf6a8 ("mptcp: add subflow_v(4,6)_send_synack()")
+Signed-off-by: Geliang Tang <tanggeliang@kylinos.cn>
+Co-developed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
