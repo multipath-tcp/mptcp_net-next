@@ -59,66 +59,74 @@ static void mlx5_reporter_vnic_diagnose_counter_icm(struct mlx5_core_dev *dev,
 	devlink_fmsg_u32_pair_put(fmsg, "icm_consumption", cur_alloc_icm);
 }
 
-void mlx5_reporter_vnic_diagnose_counters(struct mlx5_core_dev *dev,
-					  struct devlink_fmsg *fmsg,
-					  u16 vport_num, bool other_vport)
+int mlx5_reporter_vnic_diagnose_counters(struct mlx5_core_dev *dev,
+					 struct devlink_fmsg *fmsg,
+					 u16 vport_num, bool other_vport)
 {
 	u32 in[MLX5_ST_SZ_DW(query_vnic_env_in)] = {};
-	struct mlx5_vnic_diag_stats vnic;
+	struct mlx5_vnic_diag_stats *vnic;
+
+	vnic = kzalloc_obj(*vnic);
+	if (!vnic)
+		return -ENOMEM;
 
 	MLX5_SET(query_vnic_env_in, in, opcode, MLX5_CMD_OP_QUERY_VNIC_ENV);
 	MLX5_SET(query_vnic_env_in, in, vport_number, vport_num);
 	MLX5_SET(query_vnic_env_in, in, other_vport, !!other_vport);
 
-	mlx5_cmd_exec_inout(dev, query_vnic_env, in, &vnic.query_vnic_env_out);
+	mlx5_cmd_exec_inout(dev, query_vnic_env, in, &vnic->query_vnic_env_out);
 
 	devlink_fmsg_pair_nest_start(fmsg, "vNIC env counters");
 	devlink_fmsg_obj_nest_start(fmsg);
 
 	if (MLX5_CAP_GEN(dev, vnic_env_queue_counters)) {
 		devlink_fmsg_u32_pair_put(fmsg, "total_error_queues",
-					  VNIC_ENV_GET(&vnic, total_error_queues));
+					  VNIC_ENV_GET(vnic, total_error_queues));
 		devlink_fmsg_u32_pair_put(fmsg, "send_queue_priority_update_flow",
-					  VNIC_ENV_GET(&vnic, send_queue_priority_update_flow));
+					  VNIC_ENV_GET(vnic, send_queue_priority_update_flow));
 	}
 	if (MLX5_CAP_GEN(dev, eq_overrun_count)) {
 		devlink_fmsg_u32_pair_put(fmsg, "comp_eq_overrun",
-					  VNIC_ENV_GET(&vnic, comp_eq_overrun));
+					  VNIC_ENV_GET(vnic, comp_eq_overrun));
 		devlink_fmsg_u32_pair_put(fmsg, "async_eq_overrun",
-					  VNIC_ENV_GET(&vnic, async_eq_overrun));
+					  VNIC_ENV_GET(vnic, async_eq_overrun));
 	}
 	if (MLX5_CAP_GEN(dev, vnic_env_cq_overrun))
 		devlink_fmsg_u32_pair_put(fmsg, "cq_overrun",
-					  VNIC_ENV_GET(&vnic, cq_overrun));
+					  VNIC_ENV_GET(vnic, cq_overrun));
 	if (MLX5_CAP_GEN(dev, invalid_command_count))
 		devlink_fmsg_u32_pair_put(fmsg, "invalid_command",
-					  VNIC_ENV_GET(&vnic, invalid_command));
+					  VNIC_ENV_GET(vnic, invalid_command));
 	if (MLX5_CAP_GEN(dev, quota_exceeded_count))
 		devlink_fmsg_u32_pair_put(fmsg, "quota_exceeded_command",
-					  VNIC_ENV_GET(&vnic, quota_exceeded_command));
+					  VNIC_ENV_GET(vnic, quota_exceeded_command));
 	if (MLX5_CAP_GEN(dev, nic_receive_steering_discard))
 		devlink_fmsg_u64_pair_put(fmsg, "nic_receive_steering_discard",
-					  VNIC_ENV_GET64(&vnic, nic_receive_steering_discard));
+					  VNIC_ENV_GET64(vnic, nic_receive_steering_discard));
 	if (MLX5_CAP_GEN(dev, vnic_env_cnt_steering_fail)) {
 		devlink_fmsg_u64_pair_put(fmsg, "generated_pkt_steering_fail",
-					  VNIC_ENV_GET64(&vnic, generated_pkt_steering_fail));
+					  VNIC_ENV_GET64(vnic, generated_pkt_steering_fail));
 		devlink_fmsg_u64_pair_put(fmsg, "handled_pkt_steering_fail",
-					  VNIC_ENV_GET64(&vnic, handled_pkt_steering_fail));
+					  VNIC_ENV_GET64(vnic, handled_pkt_steering_fail));
 	}
 	if (MLX5_CAP_GEN(dev, nic_cap_reg))
 		mlx5_reporter_vnic_diagnose_counter_icm(dev, fmsg, vport_num, other_vport);
 	if (MLX5_CAP_GEN(dev, vnic_env_cnt_bar_uar_access))
 		devlink_fmsg_u32_pair_put(fmsg, "bar_uar_access",
-					  VNIC_ENV_GET(&vnic, bar_uar_access));
+					  VNIC_ENV_GET(vnic, bar_uar_access));
 	if (MLX5_CAP_GEN(dev, vnic_env_cnt_odp_page_fault)) {
 		devlink_fmsg_u32_pair_put(fmsg, "odp_local_triggered_page_fault",
-					  VNIC_ENV_GET(&vnic, odp_local_triggered_page_fault));
+					  VNIC_ENV_GET(vnic, odp_local_triggered_page_fault));
 		devlink_fmsg_u32_pair_put(fmsg, "odp_remote_triggered_page_fault",
-					  VNIC_ENV_GET(&vnic, odp_remote_triggered_page_fault));
+					  VNIC_ENV_GET(vnic, odp_remote_triggered_page_fault));
 	}
 
 	devlink_fmsg_obj_nest_end(fmsg);
 	devlink_fmsg_pair_nest_end(fmsg);
+
+	kfree(vnic);
+
+	return 0;
 }
 
 static int mlx5_reporter_vnic_diagnose(struct devlink_health_reporter *reporter,
@@ -127,8 +135,7 @@ static int mlx5_reporter_vnic_diagnose(struct devlink_health_reporter *reporter,
 {
 	struct mlx5_core_dev *dev = devlink_health_reporter_priv(reporter);
 
-	mlx5_reporter_vnic_diagnose_counters(dev, fmsg, 0, false);
-	return 0;
+	return mlx5_reporter_vnic_diagnose_counters(dev, fmsg, 0, false);
 }
 
 static const struct devlink_health_reporter_ops mlx5_reporter_vnic_ops = {
