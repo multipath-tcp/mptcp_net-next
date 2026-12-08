@@ -452,6 +452,23 @@ static void mptcp_init_skb(struct sock *ssk, struct sk_buff *skb, int offset,
 	skb_dst_drop(skb);
 }
 
+static bool mptcp_post_data_fin(struct sock *sk, const struct sk_buff *skb)
+{
+	const struct mptcp_sock *msk = mptcp_sk(sk);
+
+	/* A consumed DATA_FIN ends the byte stream. */
+	if ((READ_ONCE(sk->sk_shutdown) & RCV_SHUTDOWN) &&
+	    ((1 << inet_sk_state_load(sk)) &
+	     (TCPF_CLOSE_WAIT | TCPF_LAST_ACK | TCPF_CLOSING | TCPF_CLOSE)))
+		return true;
+	if (!READ_ONCE(msk->rcv_data_fin))
+		return false;
+
+	smp_rmb(); /* pair with smp_wmb in mptcp_update_rcv_data_fin */
+	/* Keep ack_seq from advancing past a pending DATA_FIN. */
+	return after64(MPTCP_SKB_CB(skb)->end_seq, READ_ONCE(msk->rcv_data_fin_seq));
+}
+
 static bool __mptcp_move_skb(struct sock *sk, struct sk_buff *skb)
 {
 	u64 copy_len = MPTCP_SKB_CB(skb)->end_seq - MPTCP_SKB_CB(skb)->map_seq;
@@ -459,6 +476,12 @@ static bool __mptcp_move_skb(struct sock *sk, struct sk_buff *skb)
 	struct sk_buff *tail;
 
 	mptcp_borrow_fwdmem(sk, skb);
+
+	if (unlikely(mptcp_post_data_fin(sk, skb))) {
+		MPTCP_INC_STATS(sock_net(sk), MPTCP_MIB_DATAFINDROP);
+		mptcp_drop(sk, skb);
+		return false;
+	}
 
 	if (MPTCP_SKB_CB(skb)->map_seq == msk->ack_seq) {
 		/* in sequence */
@@ -903,6 +926,13 @@ static bool __mptcp_ofo_queue(struct mptcp_sock *msk)
 
 		p = rb_next(p);
 		rb_erase(&skb->rbnode, &msk->out_of_order_queue);
+
+		/* The DATA_FIN may have arrived after this skb was queued. */
+		if (unlikely(mptcp_post_data_fin(sk, skb))) {
+			MPTCP_INC_STATS(sock_net(sk), MPTCP_MIB_DATAFINDROP);
+			mptcp_drop(sk, skb);
+			continue;
+		}
 
 		if (unlikely(!after64(MPTCP_SKB_CB(skb)->end_seq,
 				      msk->ack_seq))) {
