@@ -920,12 +920,29 @@ static bool __mptcp_ofo_queue(struct mptcp_sock *msk)
 	return moved;
 }
 
-static bool mptcp_errqueue_skb_forwardable(const struct sk_buff *skb)
+static bool mptcp_errqueue_skb_forwardable(const struct sock *sk,
+					   const struct sock *ssk,
+					   const struct sk_buff *skb)
 {
-	/* Subflow-level ICMP errors are dropped: the legacy RECVERR ABI
-	 * cannot convey their per-subflow peer identity.
+	u8 origin = SKB_EXT_ERR(skb)->ee.ee_origin;
+
+	if (origin == SO_EE_ORIGIN_TIMESTAMPING)
+		return true;
+
+	/* TCP queues ICMP errors for failed handshakes. Only the initial
+	 * subflow's SYN was sent to the peer specified by connect().
 	 */
-	return SKB_EXT_ERR(skb)->ee.ee_origin == SO_EE_ORIGIN_TIMESTAMPING;
+	if (ssk != mptcp_sk(sk)->first)
+		return false;
+
+	switch (origin) {
+	case SO_EE_ORIGIN_ICMP:
+		return inet_test_bit(RECVERR, sk);
+	case SO_EE_ORIGIN_ICMP6:
+		return inet6_test_bit(RECVERR6, sk);
+	default:
+		return false;
+	}
 }
 
 static void __mptcp_subflow_splice_errqueue(struct sock *sk, struct sock *ssk)
@@ -936,7 +953,7 @@ static void __mptcp_subflow_splice_errqueue(struct sock *sk, struct sock *ssk)
 		/* sock_queue_err_skb() re-homes skb->sk onto the parent and
 		 * charges sk_rmem_alloc, bounding the queue by sk_rcvbuf.
 		 */
-		if (!mptcp_errqueue_skb_forwardable(skb) ||
+		if (!mptcp_errqueue_skb_forwardable(sk, ssk, skb) ||
 		    sock_queue_err_skb(sk, skb))
 			kfree_skb(skb);
 	}

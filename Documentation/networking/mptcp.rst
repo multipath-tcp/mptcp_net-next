@@ -126,6 +126,12 @@ Generally, the same value is propagated to all subflows, including the ones
 created after the calls to ``setsockopt()``. eBPF can be used to set different
 values per subflow.
 
+Applications can enable ``IP_RECVERR`` or ``IPV6_RECVERR`` before
+``connect()`` to receive ICMP errors for the initial subflow's handshake.
+A queued error sets ``POLLERR`` and can be read with ``recvmsg(MSG_ERRQUEUE)``
+on the MPTCP socket. Errors from MP_JOIN handshakes stay private to the
+affected subflow.
+
 There are some MPTCP specific socket options at the ``SOL_MPTCP`` (284) level to
 retrieve info. They fill the ``optval`` buffer of the ``getsockopt()`` system
 call:
