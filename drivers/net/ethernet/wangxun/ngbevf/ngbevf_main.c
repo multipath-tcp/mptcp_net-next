@@ -176,6 +176,7 @@ static int ngbevf_probe(struct pci_dev *pdev,
 	wx = netdev_priv(netdev);
 	wx->netdev = netdev;
 	wx->pdev = pdev;
+	wx->is_vf = true;
 
 	wx->msg_enable = netif_msg_init(-1, NETIF_MSG_DRV |
 					NETIF_MSG_PROBE | NETIF_MSG_LINK);
