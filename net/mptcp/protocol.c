@@ -1333,8 +1333,8 @@ mptcp_carve_data_frag(const struct mptcp_sock *msk, struct page_frag *pfrag)
 struct mptcp_sendmsg_info {
 	int mss_now;
 	int size_goal;
-	u16 limit;
-	u16 sent;
+	u32 limit;
+	u32 sent;
 	unsigned int flags;
 	bool data_lock_held;
 };
@@ -3125,8 +3125,8 @@ static int __mptcp_push_retrans(struct sock *sk, struct mptcp_data_frag *dfrag,
 
 	mptcp_for_each_subflow(msk, subflow) {
 		if (READ_ONCE(subflow->scheduled)) {
-			u16 offset = sent_seq - dfrag->data_seq;
-			u16 copied = 0;
+			u32 offset = sent_seq - dfrag->data_seq;
+			u32 copied = 0;
 
 			mptcp_subflow_set_scheduled(subflow, false);
 
@@ -3163,7 +3163,7 @@ static int __mptcp_push_retrans(struct sock *sk, struct mptcp_data_frag *dfrag,
 				info.sent += ret;
 			}
 			if (copied) {
-				len = max(copied, len);
+				len = max_t(int, copied, len);
 				tcp_push(ssk, 0, info.mss_now, tcp_sk(ssk)->nonagle,
 					 info.size_goal);
 				msk->allow_infinite_fallback = false;
@@ -3215,7 +3215,7 @@ static void __mptcp_retrans(struct sock *sk)
 
 		retrans_seq += len;
 		msk->bytes_retrans += len;
-		dfrag->already_sent = max_t(u16, dfrag->already_sent,
+		dfrag->already_sent = max_t(u32, dfrag->already_sent,
 					    retrans_seq - dfrag->data_seq);
 
 		/* With csum enabled, retransmission can send new data. */
