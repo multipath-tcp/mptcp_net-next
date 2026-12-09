@@ -125,7 +125,7 @@ void wx_intr_enable(struct wx *wx, u64 qmask)
 {
 	u32 mask;
 
-	if (wx->pdev->is_virtfn) {
+	if (wx->is_vf) {
 		wr32(wx, WX_VXIMC, qmask);
 		return;
 	}
@@ -2492,14 +2492,14 @@ int wx_sw_init(struct wx *wx)
 	wx->oem_svid = pdev->subsystem_vendor;
 	wx->oem_ssid = pdev->subsystem_device;
 	wx->bus.device = PCI_SLOT(pdev->devfn);
-	if (pdev->is_virtfn)
+	if (wx->is_vf)
 		wx->bus.func = PCI_FUNC(pdev->devfn);
 	else
 		wx->bus.func = FIELD_GET(WX_CFG_PORT_ST_LANID,
 					 rd32(wx, WX_CFG_PORT_ST));
 
 	if (wx->oem_svid == PCI_VENDOR_ID_WANGXUN ||
-	    pdev->is_virtfn) {
+	    wx->is_vf) {
 		wx->subsystem_vendor_id = pdev->subsystem_vendor;
 		wx->subsystem_device_id = pdev->subsystem_device;
 	} else {
