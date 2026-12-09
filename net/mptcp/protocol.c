@@ -928,44 +928,36 @@ static bool mptcp_errqueue_skb_forwardable(const struct sk_buff *skb)
 	return SKB_EXT_ERR(skb)->ee.ee_origin == SO_EE_ORIGIN_TIMESTAMPING;
 }
 
-static bool __mptcp_subflow_splice_errqueue(struct sock *sk, struct sock *ssk)
+static void __mptcp_subflow_splice_errqueue(struct sock *sk, struct sock *ssk)
 {
 	struct sk_buff *skb;
-	bool moved = false;
 
 	while ((skb = skb_dequeue(&ssk->sk_error_queue))) {
 		/* sock_queue_err_skb() re-homes skb->sk onto the parent and
 		 * charges sk_rmem_alloc, bounding the queue by sk_rcvbuf.
 		 */
 		if (!mptcp_errqueue_skb_forwardable(skb) ||
-		    sock_queue_err_skb(sk, skb)) {
+		    sock_queue_err_skb(sk, skb))
 			kfree_skb(skb);
-			continue;
-		}
-		moved = true;
 	}
-
-	return moved;
 }
 
 static bool __mptcp_subflow_error_report(struct sock *sk, struct sock *ssk)
 {
-	bool propagated = false;
 	int ssk_state;
-	bool report;
 	int err;
 
-	report = __mptcp_subflow_splice_errqueue(sk, ssk);
+	__mptcp_subflow_splice_errqueue(sk, ssk);
 
 	/* only propagate errors on fallen-back sockets or
 	 * on MPC connect
 	 */
 	if (sk->sk_state != TCP_SYN_SENT && !__mptcp_check_fallback(mptcp_sk(sk)))
-		goto out;
+		return false;
 
 	err = sock_error(ssk);
 	if (!err)
-		goto out;
+		return false;
 	/* We need to propagate only transition to CLOSE state.
 	 * Orphaned socket will see such state change via
 	 * subflow_sched_work_if_closed() and that path will properly
@@ -982,16 +974,11 @@ static bool __mptcp_subflow_error_report(struct sock *sk, struct sock *ssk)
 		WRITE_ONCE(sk->sk_shutdown, sk->sk_shutdown | SEND_SHUTDOWN);
 		mptcp_set_state(sk, ssk_state);
 	}
-	report = true;
-	propagated = true;
 
-out:
-	if (report) {
-		/* This barrier is coupled with smp_rmb() in mptcp_poll() */
-		smp_wmb();
-		sk_error_report(sk);
-	}
-	return propagated;
+	/* This barrier is coupled with smp_rmb() in mptcp_poll() */
+	smp_wmb();
+	sk_error_report(sk);
+	return true;
 }
 
 void __mptcp_error_report(struct sock *sk)
