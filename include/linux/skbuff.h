@@ -4011,11 +4011,9 @@ static inline int __must_check skb_put_padto(struct sk_buff *skb, unsigned int l
 bool csum_and_copy_from_iter_full(void *addr, size_t bytes, __wsum *csum, struct iov_iter *i)
 	__must_check;
 
-static inline bool skb_can_coalesce_netmem(struct sk_buff *skb, int i,
-					   netmem_ref netmem, int off)
+static inline bool __skb_can_coalesce_netmem(struct sk_buff *skb, int i,
+					     netmem_ref netmem, int off)
 {
-	if (skb_zcopy(skb))
-		return false;
 	if (i) {
 		const skb_frag_t *frag = &skb_shinfo(skb)->frags[i - 1];
 
@@ -4023,6 +4021,14 @@ static inline bool skb_can_coalesce_netmem(struct sk_buff *skb, int i,
 		       off == skb_frag_off(frag) + skb_frag_size(frag);
 	}
 	return false;
+}
+
+static inline bool skb_can_coalesce_netmem(struct sk_buff *skb, int i,
+					   netmem_ref netmem, int off)
+{
+	if (skb_zcopy(skb))
+		return false;
+	return __skb_can_coalesce_netmem(skb, i, netmem, off);
 }
 
 static inline bool skb_can_coalesce(struct sk_buff *skb, int i,
