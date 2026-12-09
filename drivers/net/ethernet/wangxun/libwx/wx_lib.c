@@ -1769,7 +1769,7 @@ static void wx_set_itr(struct wx_q_vector *q_vector)
 		/* save the algorithm value here */
 		q_vector->itr = new_itr;
 
-		if (wx->pdev->is_virtfn)
+		if (wx->is_vf)
 			wx_write_eitr_vf(q_vector);
 		else
 			wx_write_eitr(q_vector);
@@ -2040,7 +2040,7 @@ static int wx_set_interrupt_capability(struct wx *wx)
 
 	/* We will try to get MSI-X interrupts first */
 	ret = wx_acquire_msix_vectors(wx);
-	if (ret == 0 || (ret == -ENOMEM) || pdev->is_virtfn)
+	if (ret == 0 || (ret == -ENOMEM) || wx->is_vf)
 		return ret;
 
 	/* Disable VMDq support */
@@ -2354,7 +2354,7 @@ int wx_init_interrupt_scheme(struct wx *wx)
 	int ret;
 
 	/* Number of supported queues */
-	if (wx->pdev->is_virtfn) {
+	if (wx->is_vf) {
 		if (wx->set_num_queues)
 			wx->set_num_queues(wx);
 	} else {
