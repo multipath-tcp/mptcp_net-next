@@ -491,7 +491,7 @@ int wx_set_coalesce(struct net_device *netdev,
 		else
 			/* rx only or mixed */
 			q_vector->itr = rx_itr_param;
-		if (wx->pdev->is_virtfn)
+		if (wx->is_vf)
 			wx_write_eitr_vf(q_vector);
 		else
 			wx_write_eitr(q_vector);
