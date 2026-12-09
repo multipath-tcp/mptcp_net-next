@@ -1304,6 +1304,12 @@ struct wx {
 	u8 __iomem *hw_addr;
 	u8 __iomem *b4_addr; /* vf only */
 	struct pci_dev *pdev;
+	/* Whether this instance drives a VF. The VF drivers set it before the
+	 * hardware is touched: pci_dev::is_virtfn is only set for the VFs the
+	 * host's SR-IOV implementation enumerates, so it stays clear for a VF
+	 * probed inside a guest.
+	 */
+	bool is_vf;
 	struct net_device *netdev;
 	struct wx_bus_info bus;
 	struct wx_mbx_info mbx;
