@@ -182,6 +182,9 @@ nxpwifi_11n_get_rx_reorder_tbl(struct nxpwifi_private *priv, int tid, u8 *ta)
 {
 	struct nxpwifi_rx_reorder_tbl *tbl, *found = NULL;
 
+	if (tid >= MAX_NUM_TID)
+		return NULL;
+
 	guard(rcu)();
 
 	list_for_each_entry_rcu(tbl, &priv->rx_reorder_tbl_ptr[tid], list) {
@@ -265,6 +268,9 @@ nxpwifi_11n_create_rx_reorder_tbl(struct nxpwifi_private *priv, u8 *ta,
 	struct nxpwifi_rx_reorder_tbl *tbl, *new_node;
 	u16 last_seq = 0;
 	struct nxpwifi_sta_node *node;
+
+	if (tid >= MAX_NUM_TID)
+		return;
 
 	/* Existing TID/TA: flush and move window to SSN. */
 	tbl = nxpwifi_11n_get_rx_reorder_tbl(priv, tid, ta);
@@ -492,6 +498,11 @@ int nxpwifi_11n_rx_reorder_pkt(struct nxpwifi_private *priv,
 		else
 			pkt_index = (seq_num + MAX_TID_VALUE) - start_win;
 
+		if (pkt_index >= tbl->win_size) {
+			ret = -EINVAL;
+			goto done;
+		}
+
 		if (tbl->rx_reorder_ptr[pkt_index]) {
 			ret = -EINVAL;
 			goto done;
@@ -677,14 +688,16 @@ static void nxpwifi_update_ampdu_rxwinsize(struct nxpwifi_adapter *adapter,
 		priv = adapter->priv[i];
 		rx_win_size = priv->add_ba_param.rx_win_size;
 		if (coex_flag) {
-			if (priv->bss_type == NXPWIFI_BSS_TYPE_STA)
+			if (priv->bss_type == NXPWIFI_BSS_TYPE_STA ||
+			    priv->bss_type == NXPWIFI_BSS_TYPE_P2P)
 				priv->add_ba_param.rx_win_size =
 					NXPWIFI_STA_COEX_AMPDU_DEF_RXWINSIZE;
 			if (priv->bss_type == NXPWIFI_BSS_TYPE_UAP)
 				priv->add_ba_param.rx_win_size =
 					NXPWIFI_UAP_COEX_AMPDU_DEF_RXWINSIZE;
 		} else {
-			if (priv->bss_type == NXPWIFI_BSS_TYPE_STA)
+			if (priv->bss_type == NXPWIFI_BSS_TYPE_STA ||
+			    priv->bss_type == NXPWIFI_BSS_TYPE_P2P)
 				priv->add_ba_param.rx_win_size =
 					NXPWIFI_STA_AMPDU_DEF_RXWINSIZE;
 			if (priv->bss_type == NXPWIFI_BSS_TYPE_UAP)
