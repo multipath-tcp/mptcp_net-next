@@ -16,6 +16,7 @@
 #include <strings.h>
 #include <time.h>
 #include <unistd.h>
+#include <poll.h>
 
 #include <sys/socket.h>
 #include <sys/types.h>
@@ -23,9 +24,12 @@
 
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/ip_icmp.h>
+#include <netinet/icmp6.h>
 
 #include <linux/tcp.h>
 #include <linux/compiler.h>
+#include <linux/errqueue.h>
 
 static int pf = AF_INET;
 
@@ -833,6 +837,149 @@ static void test_ip_recverr_sockopt(int fd)
 		xerror("IP(V6)_RECVERR off mismatch val=%d len=%u", val, s);
 }
 
+#define RECVERR_REJECT_PORT "12345"
+
+static int check_ee_record(int fd, int origin)
+{
+	union {
+		struct cmsghdr align;
+		char buf[CMSG_SPACE(sizeof(struct sock_extended_err) +
+				    sizeof(struct sockaddr_in6))];
+	} control;
+	struct sockaddr_storage name;
+	unsigned char data[128];
+	struct iovec iov = { .iov_base = data, .iov_len = sizeof(data) };
+	struct msghdr msg = {
+		.msg_name = &name,
+		.msg_namelen = sizeof(name),
+		.msg_iov = &iov,
+		.msg_iovlen = 1,
+		.msg_control = control.buf,
+		.msg_controllen = sizeof(control),
+	};
+	int cmsg_type = pf == AF_INET6 ? IPV6_RECVERR : IP_RECVERR;
+	int cmsg_level = pf == AF_INET6 ? SOL_IPV6 : SOL_IP;
+	bool icmp6 = origin == SO_EE_ORIGIN_ICMP6;
+	struct sock_extended_err *ee;
+	struct cmsghdr *cm;
+	int r;
+
+	r = recvmsg(fd, &msg, MSG_ERRQUEUE | MSG_DONTWAIT);
+	if (r < 0) {
+		if (errno == EAGAIN)
+			return -1;
+		die_perror("recvmsg MSG_ERRQUEUE");
+	}
+	if (msg.msg_flags != MSG_ERRQUEUE)
+		xerror("errqueue msg flags %x", msg.msg_flags);
+	if (msg.msg_namelen != (pf == AF_INET6 ? sizeof(struct sockaddr_in6) :
+					       sizeof(struct sockaddr_in)))
+		xerror("errqueue name len %u", msg.msg_namelen);
+
+	cm = CMSG_FIRSTHDR(&msg);
+	if (!cm)
+		xerror("errqueue: no cmsg");
+	if (cm->cmsg_level != cmsg_level || cm->cmsg_type != cmsg_type)
+		xerror("errqueue cmsg level %d type %d",
+		       cm->cmsg_level, cm->cmsg_type);
+	if (cm->cmsg_len < CMSG_LEN(sizeof(*ee) + msg.msg_namelen))
+		xerror("errqueue cmsg len %zu", cm->cmsg_len);
+
+	ee = (void *)CMSG_DATA(cm);
+	if (ee->ee_errno != ECONNREFUSED)
+		xerror("ee_errno %d", ee->ee_errno);
+	if (ee->ee_origin != origin)
+		xerror("ee_origin %d", ee->ee_origin);
+	if (ee->ee_type != (icmp6 ? ICMP6_DST_UNREACH : ICMP_DEST_UNREACH))
+		xerror("ee_type %d", ee->ee_type);
+	if (ee->ee_code != (icmp6 ? ICMP6_DST_UNREACH_NOPORT :
+				    ICMP_PORT_UNREACH))
+		xerror("ee_code %d", ee->ee_code);
+	if (SO_EE_OFFENDER(ee)->sa_family != pf)
+		xerror("offender family %d", SO_EE_OFFENDER(ee)->sa_family);
+
+	return 0;
+}
+
+static void test_recverr_errqueue_one(const char *addr, int origin)
+{
+	int level = origin == SO_EE_ORIGIN_ICMP6 ? SOL_IPV6 : SOL_IP;
+	int optname = origin == SO_EE_ORIGIN_ICMP6 ? IPV6_RECVERR : IP_RECVERR;
+	struct addrinfo hints = {
+		.ai_family = pf,
+		.ai_socktype = SOCK_STREAM,
+		.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV,
+	};
+	struct addrinfo *ai;
+	struct pollfd pfd;
+	struct msghdr msg = {};
+	int fd, one = 1, r;
+
+	xgetaddrinfo(addr, RECVERR_REJECT_PORT, &hints, &ai);
+
+	fd = socket(pf, SOCK_STREAM, IPPROTO_MPTCP);
+	if (fd < 0)
+		die_perror("socket MPTCP");
+
+	r = connect(fd, ai->ai_addr, ai->ai_addrlen);
+	if (r != -1 || errno != ECONNREFUSED)
+		xerror("rejected connect: r=%d errno=%d", r, errno);
+	r = recvmsg(fd, &msg, MSG_ERRQUEUE | MSG_DONTWAIT);
+	if (r != -1 || errno != EAGAIN)
+		xerror("errqueue not empty with RECVERR off, r=%d errno=%d",
+		       r, errno);
+	close(fd);
+
+	fd = socket(pf, SOCK_STREAM, IPPROTO_MPTCP);
+	if (fd < 0)
+		die_perror("socket MPTCP");
+
+	r = setsockopt(fd, level, optname, &one, sizeof(one));
+	if (r) {
+		if (errno == EOPNOTSUPP && !expect_all_features()) {
+			fprintf(stderr, "IP(V6)_RECVERR not supported, SKIP\n");
+			goto out;
+		}
+		die_perror("setsockopt IP(V6)_RECVERR");
+	}
+
+	r = connect(fd, ai->ai_addr, ai->ai_addrlen);
+	if (r != -1 || errno != ECONNREFUSED)
+		xerror("rejected connect: r=%d errno=%d", r, errno);
+
+	if (check_ee_record(fd, origin)) {
+		if (!expect_all_features()) {
+			fprintf(stderr, "ICMP errqueue not supported, SKIP\n");
+			goto out;
+		}
+		xerror("no ICMP error record after rejected connect");
+	}
+
+	pfd.fd = fd;
+	pfd.events = 0;
+	while (poll(&pfd, 1, 0) == 1 && (pfd.revents & POLLERR)) {
+		if (check_ee_record(fd, origin))
+			break;
+	}
+	r = recvmsg(fd, &msg, MSG_ERRQUEUE | MSG_DONTWAIT);
+	if (r != -1 || errno != EAGAIN)
+		xerror("errqueue not drained, r=%d errno=%d", r, errno);
+
+out:
+	close(fd);
+	freeaddrinfo(ai);
+}
+
+static void test_ip_recverr_errqueue(void)
+{
+	test_recverr_errqueue_one(pf == AF_INET ? "127.0.0.1" : "::1",
+				  pf == AF_INET ? SO_EE_ORIGIN_ICMP :
+						  SO_EE_ORIGIN_ICMP6);
+	if (pf == AF_INET6)
+		test_recverr_errqueue_one("::ffff:127.0.0.1",
+					  SO_EE_ORIGIN_ICMP);
+}
+
 static int client(int pipefd)
 {
 	int fd = -1;
@@ -852,6 +999,7 @@ static int client(int pipefd)
 
 	test_ip_tos_sockopt(fd);
 	test_ip_recverr_sockopt(fd);
+	test_ip_recverr_errqueue();
 
 	connect_one_server(fd, pipefd);
 
