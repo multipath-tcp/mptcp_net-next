@@ -1009,6 +1009,16 @@ static int mptcp_setsockopt_sol_tcp(struct mptcp_sock *msk, int optname,
 	return ret;
 }
 
+static bool mptcp_opt_is_recverr(int level, int optname)
+{
+	if (level == SOL_IP)
+		return optname == IP_RECVERR || optname == IP_RECVERR_RFC4884;
+	if (level == SOL_IPV6)
+		return optname == IPV6_RECVERR ||
+		       optname == IPV6_RECVERR_RFC4884;
+	return false;
+}
+
 int mptcp_setsockopt(struct sock *sk, int level, int optname,
 		     sockptr_t optval, unsigned int optlen)
 {
@@ -1032,7 +1042,7 @@ int mptcp_setsockopt(struct sock *sk, int level, int optname,
 	lock_sock(sk);
 	ssk = __mptcp_tcp_fallback(msk);
 	release_sock(sk);
-	if (ssk)
+	if (ssk && !mptcp_opt_is_recverr(level, optname))
 		return tcp_setsockopt(ssk, level, optname, optval, optlen);
 
 	if (level == SOL_IP)
