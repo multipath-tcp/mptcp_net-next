@@ -238,8 +238,12 @@ static int mctp_i2c_slave_cb(struct i2c_client *client,
 		dev_hold(midev->ndev);
 	spin_unlock_irqrestore(&mcli->sel_lock, flags);
 
-	if (!midev)
+	if (!midev) {
+		if (event == I2C_SLAVE_READ_REQUESTED ||
+		    event == I2C_SLAVE_READ_PROCESSED)
+			*val = 0xff;
 		return 0;
+	}
 
 	switch (event) {
 	case I2C_SLAVE_READ_REQUESTED:
