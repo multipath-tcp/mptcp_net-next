@@ -506,6 +506,8 @@ static int mptcp_setsockopt_recverr(struct mptcp_sock *msk, int level,
 
 	ret = mptcp_setsockopt_all_sf(msk, level, optname,
 				      KERNEL_SOCKPTR(&val), sizeof(val));
+	if (!val && (optname == IP_RECVERR || optname == IPV6_RECVERR))
+		skb_errqueue_purge(&sk->sk_error_queue);
 	release_sock(sk);
 	return ret;
 }
