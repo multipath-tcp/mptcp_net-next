@@ -1906,7 +1906,8 @@ static void msg_zerocopy_complete(struct sk_buff *skb, struct ubuf_info *uarg,
 {
 	struct ubuf_info_msgzc *uarg_zc = uarg_to_msgzc(uarg);
 
-	uarg_zc->zerocopy = uarg_zc->zerocopy & success;
+	if (!success)
+		uarg_zc->zerocopy = 0;
 
 	if (refcount_dec_and_test(&uarg->refcnt))
 		__msg_zerocopy_callback(uarg_zc);
