@@ -1180,6 +1180,18 @@ static bool mptcp_skb_can_collapse_to(u64 write_seq,
 	       !mpext->frozen;
 }
 
+static bool mptcp_skb_can_coalesce(const struct sk_buff *skb, int i,
+				   const struct page *page, int off)
+{
+	if (i) {
+		const skb_frag_t *frag = &skb_shinfo(skb)->frags[i - 1];
+
+		return page_to_netmem(page) == skb_frag_netmem(frag) &&
+		       off == skb_frag_off(frag) + skb_frag_size(frag);
+	}
+	return false;
+}
+
 /* we can append data to the given data frag if:
  * - there is space available in the backing page_frag
  * - the data frag tail matches the current page_frag free offset
@@ -1207,6 +1219,14 @@ static void dfrag_clear(struct sock *sk, struct mptcp_data_frag *dfrag)
 	int len = dfrag->data_len + dfrag->overhead;
 
 	list_del(&dfrag->list);
+	if (dfrag->ubuf) {
+		sk_mem_uncharge(sk, dfrag->overhead);
+		sk_wmem_queued_add(sk, -len);
+		net_zcopy_put(dfrag->ubuf);
+		put_page(dfrag->page);
+		kfree(dfrag);
+		return;
+	}
 	dfrag_uncharge(sk, len);
 	put_page(dfrag->page);
 }
@@ -1252,7 +1272,10 @@ static void __mptcp_clean_una(struct sock *sk)
 		dfrag->data_len -= delta;
 		dfrag->already_sent -= delta;
 
-		dfrag_uncharge(sk, delta);
+		if (dfrag->ubuf)
+			sk_wmem_queued_add(sk, -delta);
+		else
+			dfrag_uncharge(sk, delta);
 	}
 
 	/* all retransmitted data acked, recovery completed */
@@ -1326,6 +1349,7 @@ mptcp_carve_data_frag(const struct mptcp_sock *msk, struct page_frag *pfrag)
 	dfrag->already_sent = 0;
 	dfrag->page = pfrag->page;
 	dfrag->eor = 0;
+	dfrag->ubuf = NULL;
 
 	return dfrag;
 }
@@ -1464,8 +1488,10 @@ static int mptcp_sendmsg_frag(struct sock *sk, struct sock *ssk,
 	bool can_coalesce = false;
 	bool reuse_skb = true;
 	struct sk_buff *skb;
+	size_t truesize;
 	size_t copy;
 	int avail;
+	bool zc;
 	int i;
 
 	pr_debug("msk=%p ssk=%p sending dfrag at seq=%llu len=%u already sent=%u\n",
@@ -1497,6 +1523,8 @@ static int mptcp_sendmsg_frag(struct sock *sk, struct sock *ssk,
 		return min_t(u64, msk->snd_nxt - data_seq,
 			     info->limit - info->sent);
 
+	zc = dfrag->ubuf && (ssk->sk_route_caps & NETIF_F_SG);
+
 	skb = tcp_write_queue_tail(ssk);
 	if (skb && copy > skb->len) {
 		/* Limit the write to the size available in the
@@ -1512,8 +1540,15 @@ static int mptcp_sendmsg_frag(struct sock *sk, struct sock *ssk,
 			goto alloc_skb;
 		}
 
+		if (skb_zcopy(skb) != dfrag->ubuf ||
+		    skb_zcopy_pure(skb) != zc) {
+			tcp_mark_push(tp, skb);
+			goto alloc_skb;
+		}
+
 		i = skb_shinfo(skb)->nr_frags;
-		can_coalesce = skb_can_coalesce(skb, i, dfrag->page, offset);
+		can_coalesce = mptcp_skb_can_coalesce(skb, i, dfrag->page,
+						      offset);
 		if (!can_coalesce && i >= READ_ONCE(net_hotdata.sysctl_max_skb_frags)) {
 			tcp_mark_push(tp, skb);
 			goto alloc_skb;
@@ -1573,26 +1608,39 @@ alloc_skb:
 
 	copy = min_t(size_t, copy, info->limit - info->sent);
 
-	/* like TCP, allow some progress up to tcp_wmem[0] */
-	avail = tcp_wmem_schedule(ssk, copy);
-	if (avail <= 0) {
-		tcp_remove_empty_skb(ssk);
-		return -ENOMEM;
+	if (!zc) {
+		/* like TCP, allow some progress up to tcp_wmem[0] */
+		avail = tcp_wmem_schedule(ssk, copy);
+		if (avail <= 0) {
+			tcp_remove_empty_skb(ssk);
+			return -ENOMEM;
+		}
+		copy = avail;
 	}
-	copy = avail;
 
 	if (can_coalesce) {
 		skb_frag_size_add(&skb_shinfo(skb)->frags[i - 1], copy);
 	} else {
 		get_page(dfrag->page);
 		skb_fill_page_desc(skb, i, dfrag->page, offset, copy);
+
+		if (dfrag->ubuf && !skb_zcopy(skb)) {
+			skb_zcopy_set(skb, dfrag->ubuf, NULL);
+			if (zc)
+				skb_shinfo(skb)->flags |= SKBFL_PURE_ZEROCOPY;
+		}
 	}
+
+	zc = skb_zcopy_pure(skb);
+	truesize = (zc && !can_coalesce) ?
+		   PAGE_ALIGN(offset_in_page(offset) + copy) : copy;
 
 	skb->len += copy;
 	skb->data_len += copy;
-	skb->truesize += copy;
-	sk_wmem_queued_add(ssk, copy);
-	sk_mem_charge(ssk, copy);
+	skb->truesize += truesize;
+	sk_wmem_queued_add(ssk, truesize);
+	if (!zc)
+		sk_mem_charge(ssk, copy);
 	WRITE_ONCE(tp->write_seq, tp->write_seq + copy);
 	TCP_SKB_CB(skb)->end_seq += copy;
 	tcp_skb_pcount_set(skb, 0);
@@ -2115,21 +2163,124 @@ static void mptcp_rps_record_subflows(const struct mptcp_sock *msk)
 	}
 }
 
+static ssize_t mptcp_sendmsg_zerocopy_iter(struct sock *sk, struct msghdr *msg,
+					   struct ubuf_info *ubuf,
+					   u32 copy_limit)
+{
+	struct page *pages[MAX_SKB_FRAGS] = {};
+	struct mptcp_sock *msk = mptcp_sk(sk);
+	size_t pg_off = 0, off, run_off;
+	int i, nr, run_start, run_pages;
+	struct mptcp_data_frag *dfrag;
+	ssize_t pg_len, done = 0;
+	size_t chunk, left, add;
+	struct folio *folio;
+	struct page *head;
+	int truesize;
+
+	pg_len = iov_iter_get_pages2(&msg->msg_iter, pages,
+				     copy_limit, MAX_SKB_FRAGS, &pg_off);
+	if (pg_len <= 0) {
+		if (pages[0])
+			put_page(pages[0]);
+		return -EFAULT;
+	}
+
+	nr = DIV_ROUND_UP(pg_off + pg_len, PAGE_SIZE);
+	left = pg_len;
+	off = pg_off;
+	i = 0;
+	while (left) {
+		folio = page_folio(pages[i]);
+		head = folio_page(folio, 0);
+		run_start = i;
+		run_off = off + (pages[i] - head) * PAGE_SIZE;
+		chunk = min_t(size_t, left, PAGE_SIZE - off);
+		run_pages = 1;
+		left -= chunk;
+		i++;
+		off = 0;
+		while (left && i < nr && pages[i] == pages[i - 1] + 1 &&
+		       page_folio(pages[i]) == folio) {
+			add = min_t(size_t, left, PAGE_SIZE);
+			chunk += add;
+			left -= add;
+			run_pages++;
+			i++;
+		}
+
+		dfrag = kzalloc_obj(*dfrag, GFP_KERNEL_ACCOUNT);
+		if (!dfrag)
+			goto err;
+
+		dfrag->data_len = chunk;
+		dfrag->data_seq = msk->write_seq;
+		dfrag->offset = run_off;
+		dfrag->page = head;
+		dfrag->ubuf = ubuf;
+		dfrag->overhead = sizeof(struct mptcp_data_frag);
+
+		if (!sk_wmem_schedule(sk, dfrag->overhead)) {
+			kfree(dfrag);
+			goto err;
+		}
+
+		if (run_pages > 1)
+			folio_put_refs(folio, run_pages - 1);
+
+		truesize = chunk + dfrag->overhead;
+		sk_mem_charge(sk, dfrag->overhead);
+		net_zcopy_get(ubuf);
+		WRITE_ONCE(msk->write_seq, msk->write_seq + chunk);
+		sk_wmem_queued_add(sk, truesize);
+		list_add_tail(&dfrag->list, &msk->rtx_queue);
+		if (!msk->first_pending)
+			msk->first_pending = dfrag;
+		done += chunk;
+	}
+
+	return done;
+
+err:
+	iov_iter_revert(&msg->msg_iter, pg_len - done);
+	for (; run_start < nr; run_start++)
+		put_page(pages[run_start]);
+	return done ?: -ENOMEM;
+}
+
 static int mptcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 {
 	struct mptcp_sock *msk = mptcp_sk(sk);
+	struct ubuf_info *ubuf = NULL;
+	struct mptcp_data_frag *tail;
 	struct page_frag *pfrag;
 	size_t copied = 0;
+	bool zc = false;
 	int ret = 0;
 	long timeo;
 
 	/* silently ignore everything else */
 	msg->msg_flags &= MSG_MORE | MSG_DONTWAIT | MSG_NOSIGNAL |
-			  MSG_FASTOPEN | MSG_EOR;
+			  MSG_FASTOPEN | MSG_EOR | MSG_ZEROCOPY;
 
 	lock_sock(sk);
 
 	mptcp_rps_record_subflows(msk);
+
+	if (!sock_flag(sk, SOCK_ZEROCOPY))
+		msg->msg_flags &= ~MSG_ZEROCOPY;
+
+	if ((msg->msg_flags & MSG_ZEROCOPY) && len) {
+		tail = list_last_entry_or_null(&msk->rtx_queue,
+					       struct mptcp_data_frag, list);
+		ubuf = msg_zerocopy_realloc(sk, len, tail ? tail->ubuf : NULL,
+					    false);
+		if (!ubuf) {
+			ret = -ENOBUFS;
+			goto do_error;
+		}
+		zc = true;
+	}
 
 	if (unlikely(inet_test_bit(DEFER_CONNECT, sk) ||
 		     msg->msg_flags & MSG_FASTOPEN)) {
@@ -2137,6 +2288,8 @@ static int mptcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 
 		ret = mptcp_sendmsg_fastopen(sk, msg, len, &copied_syn);
 		copied += copied_syn;
+		if (zc && copied_syn)
+			zc = false;
 		if (ret == -EINPROGRESS && copied_syn > 0)
 			goto out;
 		else if (ret)
@@ -2168,6 +2321,23 @@ static int mptcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 		copy_limit = mptcp_send_limit(sk);
 		if (!copy_limit)
 			goto wait_for_memory;
+
+		if (zc) {
+			ret = mptcp_sendmsg_zerocopy_iter(sk, msg, ubuf,
+							  copy_limit);
+			if (ret == -EAGAIN || ret == -ENOMEM)
+				goto wait_for_memory;
+			if (ret == -EFAULT) {
+				if (copied)
+					goto do_error;
+				zc = false;
+			} else if (ret < 0) {
+				goto do_error;
+			} else {
+				copied += ret;
+				continue;
+			}
+		}
 
 		/* reuse tail pfrag, if possible, or carve a new one from the
 		 * page allocator
@@ -2244,6 +2414,11 @@ wait_for_memory:
 	}
 
 out:
+	if (ubuf) {
+		if (!zc && copied)
+			uarg_to_msgzc(ubuf)->zerocopy = 0;
+		net_zcopy_put(ubuf);
+	}
 	release_sock(sk);
 	return copied;
 
@@ -2254,6 +2429,10 @@ do_error:
 	}
 
 	copied = sk_stream_error(sk, msg->msg_flags, ret);
+	if (ubuf) {
+		net_zcopy_put_abort(ubuf, true);
+		ubuf = NULL;
+	}
 	goto out;
 }
 
