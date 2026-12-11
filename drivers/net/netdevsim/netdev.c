@@ -85,6 +85,8 @@ static void nsim_stop_tx_queue(struct net_device *tx_dev,
 static int nsim_napi_rx(struct net_device *tx_dev, struct net_device *rx_dev,
 			struct nsim_rq *rq, struct sk_buff *skb)
 {
+	u16 idx = skb_get_queue_mapping(skb);
+
 	if (skb_queue_len(&rq->skb_queue) > NSIM_RING_SIZE) {
 		dev_kfree_skb_any(skb);
 		return NET_RX_DROP;
@@ -94,8 +96,7 @@ static int nsim_napi_rx(struct net_device *tx_dev, struct net_device *rx_dev,
 
 	/* Stop the peer TX queue avoiding dropping packets later */
 	if (skb_queue_len(&rq->skb_queue) >= NSIM_RING_SIZE)
-		nsim_stop_tx_queue(tx_dev, rx_dev, rq,
-				   skb_get_queue_mapping(skb));
+		nsim_stop_tx_queue(tx_dev, rx_dev, rq, idx);
 
 	return NET_RX_SUCCESS;
 }
