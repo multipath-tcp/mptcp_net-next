@@ -2549,11 +2549,20 @@ recheck:
 	mlx5_ldev_put(ldev);
 }
 
+static bool mlx5_lag_sd_single_port_supported(struct mlx5_core_dev *dev)
+{
+	return MLX5_CAP_GEN(dev, vport_group_manager) &&
+	       MLX5_CAP_GEN(dev, lag_master) &&
+	       MLX5_CAP_GEN(dev, num_lag_ports) == 1 &&
+	       mlx5_sd_is_supported(dev);
+}
+
 void mlx5_lag_add_mdev(struct mlx5_core_dev *dev)
 {
 	int err;
 
-	if (!mlx5_lag_is_supported(dev) && !mlx5_virt_lag_is_supported(dev))
+	if (!mlx5_lag_is_supported(dev) && !mlx5_virt_lag_is_supported(dev) &&
+	    !mlx5_lag_sd_single_port_supported(dev))
 		return;
 
 	if (mlx5_lag_register_hca_devcom_comp(dev))
