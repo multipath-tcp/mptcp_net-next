@@ -1410,6 +1410,20 @@ struct tc_action_ops *tc_action_load_ops(struct nlattr *nla, u32 flags,
 	return a_o;
 }
 
+static bool tcf_action_goto_chain_foreign(const struct tc_action *a,
+					  const struct tcf_proto *tp)
+{
+	const struct tcf_chain *chain;
+	bool foreign;
+
+	rcu_read_lock();
+	chain = rcu_dereference(a->goto_chain);
+	foreign = chain && chain->block != tp->chain->block;
+	rcu_read_unlock();
+
+	return foreign;
+}
+
 struct tc_action *tcf_action_init_1(struct net *net, struct tcf_proto *tp,
 				    struct nlattr *nla, struct nlattr *est,
 				    struct tc_action_ops *a_o, int *init_res,
@@ -1455,6 +1469,20 @@ struct tc_action *tcf_action_init_1(struct net *net, struct tcf_proto *tp,
 	if (err < 0)
 		goto err_out;
 	*init_res = err;
+
+	/* A filter may bind an existing action by index. If that action
+	 * jumps to a chain of another block, the filter would continue
+	 * classification there, and the qdisc owning this filter would
+	 * receive tcf_result class pointers of another qdisc.
+	 */
+	if ((flags & TCA_ACT_FLAGS_BIND) && tp && err == ACT_P_BOUND &&
+	    tcf_action_goto_chain_foreign(a, tp)) {
+		NL_SET_ERR_MSG(extack,
+			       "Action jumps to a chain of a different block");
+		tcf_idr_release(a, true);
+		err = -EINVAL;
+		goto err_out;
+	}
 
 	if (!police && tb[TCA_ACT_COOKIE])
 		tcf_set_action_cookie(&a->user_cookie, user_cookie);
