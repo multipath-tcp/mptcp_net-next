@@ -818,16 +818,20 @@ int smc_ib_buf_map_sg(struct smc_link *lnk,
 		      struct smc_buf_desc *buf_slot,
 		      enum dma_data_direction data_direction)
 {
+	struct scatterlist *sgl = buf_slot->sgt[lnk->link_idx].sgl;
+	int nents = buf_slot->sgt[lnk->link_idx].orig_nents;
 	int mapped_nents;
 
-	mapped_nents = ib_dma_map_sg(lnk->smcibdev->ibdev,
-				     buf_slot->sgt[lnk->link_idx].sgl,
-				     buf_slot->sgt[lnk->link_idx].orig_nents,
+	mapped_nents = ib_dma_map_sg(lnk->smcibdev->ibdev, sgl, nents,
 				     data_direction);
 	if (!mapped_nents)
 		return -ENOMEM;
-
-	return mapped_nents;
+	/* SMC protocol depends on mapping to one DMA address only */
+	if (mapped_nents != nents) {
+		smc_ib_buf_unmap_sg(lnk, buf_slot, data_direction);
+		return -EAGAIN;
+	}
+	return 0;
 }
 
 void smc_ib_buf_unmap_sg(struct smc_link *lnk,
