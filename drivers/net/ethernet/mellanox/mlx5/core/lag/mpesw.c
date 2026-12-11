@@ -122,7 +122,8 @@ static bool mlx5_lag_has_sd_group(struct mlx5_lag *ldev)
 static bool mlx5_phys_mpesw_validate(struct mlx5_lag *ldev,
 				     struct mlx5_core_dev *dev0)
 {
-	if (mlx5_eswitch_mode(dev0) != MLX5_ESWITCH_OFFLOADS ||
+	if (ldev->ports < 2 ||
+	    mlx5_eswitch_mode(dev0) != MLX5_ESWITCH_OFFLOADS ||
 	    !MLX5_CAP_PORT_SELECTION(dev0, port_select_flow_table) ||
 	    !MLX5_CAP_GEN(dev0, create_lag_when_not_master_up) ||
 	    !mlx5_lag_check_prereq(ldev) ||
