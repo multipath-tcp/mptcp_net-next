@@ -6052,6 +6052,7 @@ S:	Maintained
 F:	Documentation/networking/j1939.rst
 F:	include/uapi/linux/can/j1939.h
 F:	net/can/j1939/
+F:	tools/testing/selftests/net/can/*j1939*
 
 CANAAN/KENDRYTE K210 SOC FPIOA DRIVER
 M:	Damien Le Moal <dlemoal@kernel.org>
