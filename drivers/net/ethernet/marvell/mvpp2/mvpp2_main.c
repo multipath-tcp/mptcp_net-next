@@ -3021,6 +3021,8 @@ err_free_dma:
 	dma_free_coherent(port->dev->dev.parent,
 			  rxq->size * MVPP2_DESC_ALIGNED_SIZE,
 			  rxq->descs, rxq->descs_dma);
+	rxq->descs = NULL;
+	rxq->descs_dma = 0;
 	return err;
 }
 
