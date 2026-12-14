@@ -3812,7 +3812,7 @@ static int stmmac_hw_setup(struct net_device *dev)
 	stmmac_safety_feat_configuration(priv);
 
 	ret = stmmac_rx_ipc(priv, priv->hw);
-	if (!ret) {
+	if (priv->hw->rx_csum && !ret) {
 		netdev_warn(priv->dev, "RX IPC Checksum Offload disabled\n");
 		priv->plat->rx_coe = STMMAC_RX_COE_NONE;
 		priv->hw->rx_csum = 0;
@@ -6401,6 +6401,8 @@ static int stmmac_change_mtu(struct net_device *dev, int new_mtu)
 	 */
 	if (netif_running(dev) &&
 	    (dev->mtu > ETH_DATA_LEN || mtu > ETH_DATA_LEN)) {
+		unsigned int old_mtu = dev->mtu;
+
 		netdev_dbg(priv->dev, "restarting interface to change its MTU\n");
 		/* Try to allocate the new DMA conf with the new mtu */
 		dma_conf = stmmac_setup_dma_desc(priv, mtu);
@@ -6412,8 +6414,14 @@ static int stmmac_change_mtu(struct net_device *dev, int new_mtu)
 
 		__stmmac_release(dev);
 
+		/* Update dev->mtu before reopening so core_init() sees the
+		 * new MTU when programming MAC jumbo frame limits.
+		 */
+		WRITE_ONCE(dev->mtu, mtu);
+
 		ret = __stmmac_open(dev, dma_conf);
 		if (ret) {
+			WRITE_ONCE(dev->mtu, old_mtu);
 			free_dma_desc_resources(priv, dma_conf);
 			kfree(dma_conf);
 			netdev_err(priv->dev, "failed reopening the interface after MTU change\n");
@@ -6423,9 +6431,10 @@ static int stmmac_change_mtu(struct net_device *dev, int new_mtu)
 		kfree(dma_conf);
 
 		stmmac_set_rx_mode(dev);
+	} else {
+		WRITE_ONCE(dev->mtu, mtu);
 	}
 
-	WRITE_ONCE(dev->mtu, mtu);
 	netdev_update_features(dev);
 
 	return 0;
