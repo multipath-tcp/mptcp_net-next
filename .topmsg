@@ -1,2 +1,39 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-pm-in-kernel-fullmesh-skip-closed-subflows
+From: Abdul Wasey <w453y.me@gmail.com>
+Subject: [PATCH] mptcp: pm: in-kernel: fullmesh: skip closed subflows
+
+With fullmesh endpoints, if the endpoint used by the initial subflow is
+removed and then added back, no new subflow is created from it: the
+connection never uses this local address again.
+
+The initial subflow is kept in the conn_list once closed. If it was
+still established when closed, it keeps the local ID 0, which is also
+the ID used by the re-added endpoint, and
+fill_remote_addresses_fullmesh() then marks its remote ID as
+unavailable. If it was already in TCP_CLOSE, e.g. after a reset, it is
+disconnected and its context is reset: the 'closing' flag and the remote
+ID are cleared, and its destination port is zeroed. It is then picked as
+a remote address, with the port 0 and the ID 0, which also marks the
+remote ID 0 as unavailable. In both cases, when the peer has a single
+address, all subflows use the remote ID 0, and no valid remote address
+is left.
+
+Skip the subflows being closed or in TCP_CLOSE state, both when looking
+for the remote IDs already in use and when picking the remote addresses.
+__mptcp_subflow_active() cannot be used here: subflows still being
+established have to keep their remote ID marked as in use, to avoid
+creating duplicated subflows.
+
+When no subflow is left to take the remote ID 0 address from, e.g. when
+the initial subflow was the only one, use fill_remote_addr(), as for
+non-fullmesh endpoints: it takes the remote address of the MPTCP socket.
+Before, re-adding the initial endpoint created no subflow in this case
+either, and another endpoint only worked by picking the closed initial
+subflow.
+
+Without the fullmesh flag, the remote address is taken from the MPTCP
+socket, so this issue is specific to fullmesh endpoints.
+
+Fixes: 045e9d812868 ("mptcp: fix duplicate subflow creation")
+Signed-off-by: Abdul Wasey <w453y.me@gmail.com>
+Reviewed-by: Gang Yan <yangang@kylinos.cn>
+Reviewed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
