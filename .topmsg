@@ -1,2 +1,19 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/selftests-mptcp-join-re-add-the-initial-subflow-endp-with-fullmesh
+From: Abdul Wasey <w453y.me@gmail.com>
+Subject: [PATCH] selftests: mptcp: join: re-add the initial subflow endp with fullmesh
+
+The "delete and re-add" test validates the removal and the re-addition
+of the endpoint used by the initial subflow, but without the fullmesh
+flag.
+
+Do the same with the fullmesh flag: with a second subflow, then once no
+subflow is left, and after a reset of the initial subflow. Without the
+previous patch, no new subflow is created.
+
+The 'Fixes' tag here below is the same as the one from the previous
+commit: this patch here is not fixing anything wrong in the selftests,
+but it validates the previous fix for an issue introduced by this commit
+ID.
+
+Fixes: 045e9d812868 ("mptcp: fix duplicate subflow creation")
+Signed-off-by: Abdul Wasey <w453y.me@gmail.com>
+Reviewed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
