@@ -30,7 +30,10 @@ static int subflow_get_info(struct sock *sk, struct sk_buff *skb, bool net_admin
 	slow = lock_sock_fast(sk);
 	rcu_read_lock();
 	sf = rcu_dereference(inet_csk(sk)->icsk_ulp_data);
-	if (!sf) {
+	/* icsk_ulp_data is not always cleared when the context is released,
+	 * but icsk_ulp_ops is, with the subflow lock held.
+	 */
+	if (!sf || !inet_csk(sk)->icsk_ulp_ops) {
 		err = 0;
 		goto nla_failure;
 	}
