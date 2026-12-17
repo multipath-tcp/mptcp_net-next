@@ -232,6 +232,7 @@ int mptcp_subflow_init_cookie_req(struct request_sock *req,
 struct request_sock *mptcp_subflow_reqsk_alloc(const struct request_sock_ops *ops,
 					       struct sock *sk_listener,
 					       bool attach_listener);
+bool mptcp_subflow_pm_listener(const struct sock *ssk);
 /* Caller must hold an RCU read-side lock. */
 void mptcp_subflow_reqsk_clone(struct request_sock *req,
 			       struct request_sock *new_req);
@@ -324,6 +325,11 @@ static inline struct request_sock *mptcp_subflow_reqsk_alloc(const struct reques
 							     bool attach_listener)
 {
 	return NULL;
+}
+
+static inline bool mptcp_subflow_pm_listener(const struct sock *ssk)
+{
+	return false;
 }
 
 /* Caller must hold an RCU read-side lock. */

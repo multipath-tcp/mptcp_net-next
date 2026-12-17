@@ -12710,8 +12710,11 @@ __bpf_kfunc int bpf_sk_assign_tcp_reqsk(struct __sk_buff *s, struct sock *sk,
 		return -EINVAL;
 	}
 
-	if (sk->sk_type != SOCK_STREAM || sk->sk_state != TCP_LISTEN ||
-	    sk_is_mptcp(sk))
+	if (sk->sk_type != SOCK_STREAM || sk->sk_state != TCP_LISTEN)
+		return -EINVAL;
+
+	/* PM listener is only for MP_JOIN */
+	if (sk_is_mptcp(sk) && mptcp_subflow_pm_listener(sk))
 		return -EINVAL;
 
 	if (attrs->mss < min_mss)

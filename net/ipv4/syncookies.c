@@ -296,7 +296,8 @@ static int cookie_tcp_reqsk_init(struct sock *sk, struct sk_buff *skb,
 	treq->syn_ect_snt = 0;
 
 #if IS_ENABLED(CONFIG_MPTCP)
-	treq->is_mptcp = sk_is_mptcp(sk);
+	/* BPF reqsk is a TCP one and falls back to TCP */
+	treq->is_mptcp = sk_is_mptcp(sk) && !req->syncookie;
 	if (treq->is_mptcp)
 		return mptcp_subflow_init_cookie_req(req, sk, skb);
 #endif
@@ -312,8 +313,7 @@ struct request_sock *cookie_bpf_check(struct sock *sk, struct sk_buff *skb)
 	skb->sk = NULL;
 	skb->destructor = NULL;
 
-	/* reuseport can pick an MPTCP listener: req is too small for it */
-	if (sk_is_mptcp(sk) || cookie_tcp_reqsk_init(sk, skb, req)) {
+	if (cookie_tcp_reqsk_init(sk, skb, req)) {
 		reqsk_free(req);
 		req = NULL;
 	}

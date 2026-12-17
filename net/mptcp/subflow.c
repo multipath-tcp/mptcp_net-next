@@ -801,6 +801,12 @@ struct request_sock *mptcp_subflow_reqsk_alloc(const struct request_sock_ops *op
 }
 EXPORT_SYMBOL(mptcp_subflow_reqsk_alloc);
 
+/* A listener created by the in-kernel PM only accepts MP_JOIN */
+bool mptcp_subflow_pm_listener(const struct sock *ssk)
+{
+	return READ_ONCE(mptcp_subflow_ctx(ssk)->pm_listener);
+}
+
 /* validate hmac received in third ACK */
 static bool subflow_hmac_valid(const struct mptcp_subflow_request_sock *subflow_req,
 			       const struct mptcp_options_received *mp_opt)
