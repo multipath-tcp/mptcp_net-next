@@ -5936,29 +5936,19 @@ F:	Documentation/devicetree/bindings/mtd/cdns,hp-nfc.yaml
 F:	drivers/mtd/nand/raw/cadence-nand-controller.c
 
 CADENCE USB3 DRD IP DRIVER
-M:	Peter Chen <peter.chen@kernel.org>
 M:	Pawel Laszczak <pawell@cadence.com>
+R:	Peter Chen <peter.chen@kernel.org>
 R:	Roger Quadros <rogerq@kernel.org>
 L:	linux-usb@vger.kernel.org
 S:	Maintained
-T:	git git://git.kernel.org/pub/scm/linux/kernel/git/peter.chen/usb.git
 F:	Documentation/devicetree/bindings/usb/cdns,usb3.yaml
 F:	drivers/usb/cdns3/
-X:	drivers/usb/cdns3/cdnsp*
 
 CADENCE USBHS DRIVER
 M:	Pawel Laszczak <pawell@cadence.com>
 L:	linux-usb@vger.kernel.org
 S:	Maintained
 F:	drivers/usb/gadget/udc/cdns2
-
-CADENCE USBSSP DRD IP DRIVER
-M:	Pawel Laszczak <pawell@cadence.com>
-L:	linux-usb@vger.kernel.org
-S:	Maintained
-T:	git git://git.kernel.org/pub/scm/linux/kernel/git/peter.chen/usb.git
-F:	drivers/usb/cdns3/
-X:	drivers/usb/cdns3/cdns3*
 
 CADET FM/AM RADIO RECEIVER DRIVER
 M:	Hans Verkuil <hverkuil@kernel.org>
@@ -6281,10 +6271,10 @@ S:	Maintained
 F:	Documentation/translations/zh_CN/
 
 CHIPIDEA USB HIGH SPEED DUAL ROLE CONTROLLER
-M:	Peter Chen <peter.chen@kernel.org>
+M:	Xu Yang <xu.yang_2@nxp.com>
+R:	Peter Chen <peter.chen@kernel.org>
 L:	linux-usb@vger.kernel.org
 S:	Maintained
-T:	git git://git.kernel.org/pub/scm/linux/kernel/git/peter.chen/usb.git
 F:	drivers/usb/chipidea/
 
 CHIPONE ICN8318 I2C TOUCHSCREEN DRIVER
@@ -8560,7 +8550,7 @@ F:	Documentation/devicetree/bindings/display/panel/novatek,nt51021.yaml
 F:	drivers/gpu/drm/panel/panel-novatek-nt51021.c
 
 DRM DRIVER FOR NVIDIA GEFORCE/QUADRO GPUS
-M:	Lyude Paul <lyude@redhat.com>
+M:	Lyude Paul <lyude.paul@maintainer.cc>
 M:	Danilo Krummrich <dakr@kernel.org>
 L:	dri-devel@lists.freedesktop.org
 L:	nouveau@lists.freedesktop.org
@@ -11978,7 +11968,7 @@ M:	Andreas Hindborg <a.hindborg@kernel.org>
 R:	Boqun Feng <boqun@kernel.org>
 R:	FUJITA Tomonori <fujita.tomonori@gmail.com>
 R:	Frederic Weisbecker <frederic@kernel.org>
-R:	Lyude Paul <lyude@redhat.com>
+R:	Lyude Paul <lyude.paul@maintainer.cc>
 R:	Thomas Gleixner <tglx@kernel.org>
 R:	Anna-Maria Behnsen <anna-maria@linutronix.de>
 R:	John Stultz <jstultz@google.com>
@@ -20174,7 +20164,6 @@ F:	drivers/nvme/target/fabrics-cmd-auth.c
 F:	include/linux/nvme-auth.h
 
 NVM EXPRESS FC TRANSPORT DRIVERS
-M:	Justin Tee <justin.tee@broadcom.com>
 M:	Naresh Gottumukkala <nareshgottumukkala83@gmail.com>
 M:	Paul Ely <paul.ely@broadcom.com>
 L:	linux-nvme@lists.infradead.org
@@ -24754,7 +24743,7 @@ RUST [SYNC]
 M:	Boqun Feng <boqun@kernel.org>
 M:	Gary Guo <gary@garyguo.net>
 M:	Alice Ryhl <aliceryhl@google.com>
-R:	Lyude Paul <lyude@redhat.com>
+R:	Lyude Paul <lyude.paul@maintainer.cc>
 R:	Daniel Almeida <daniel.almeida@collabora.com>
 R:	"Onur Özkan" <work@onurozkan.dev>
 L:	linux-kernel@vger.kernel.org
@@ -27801,6 +27790,12 @@ L:	linux-leds@vger.kernel.org
 S:	Maintained
 F:	Documentation/devicetree/bindings/leds/ti,tps61310.yaml
 F:	drivers/leds/flash/leds-tps6131x.c
+
+TEXAS INSTRUMENTS TPS6598X USB POWER DELIVERY CONTROLLER DRIVER
+M:	Sven Peter <sven@kernel.org>
+L:	linux-usb@vger.kernel.org
+S:	Maintained
+F:	drivers/usb/typec/tipd/
 
 TEXAS INSTRUMENTS' DAC7612 DAC DRIVER
 M:	Ricardo Ribalda <ribalda@kernel.org>
