@@ -199,6 +199,13 @@ fill_remote_addr(struct mptcp_sock *msk, struct mptcp_addr_info *local,
 	return 1;
 }
 
+static bool mptcp_subflow_is_closed(struct mptcp_subflow_context *subflow)
+{
+	struct sock *ssk = mptcp_subflow_tcp_sock(subflow);
+
+	return subflow->closing || inet_sk_state_load(ssk) == TCP_CLOSE;
+}
+
 static unsigned int
 fill_remote_addresses_fullmesh(struct mptcp_sock *msk,
 			       struct mptcp_addr_info *local,
@@ -216,11 +223,18 @@ fill_remote_addresses_fullmesh(struct mptcp_sock *msk,
 	 * already created by incoming ADD_ADDR
 	 */
 	bitmap_zero(unavail_id, MPTCP_PM_MAX_ADDR_ID + 1);
-	mptcp_for_each_subflow(msk, subflow)
+	mptcp_for_each_subflow(msk, subflow) {
+		if (mptcp_subflow_is_closed(subflow))
+			continue;
+
 		if (READ_ONCE(subflow->local_id) == local->id)
 			__set_bit(subflow->remote_id, unavail_id);
+	}
 
 	mptcp_for_each_subflow(msk, subflow) {
+		if (mptcp_subflow_is_closed(subflow))
+			continue;
+
 		ssk = mptcp_subflow_tcp_sock(subflow);
 		mptcp_remote_address((struct sock_common *)ssk, &addrs[i]);
 		addrs[i].id = READ_ONCE(subflow->remote_id);
@@ -242,6 +256,11 @@ fill_remote_addresses_fullmesh(struct mptcp_sock *msk,
 		    i == addrs_size)
 			break;
 	}
+
+	/* If the initial subflow is closed, use fill_remote_addr */
+	if (!test_bit(0, unavail_id) && i < addrs_size &&
+	    msk->pm.extra_subflows < limit_extra_subflows)
+		i += fill_remote_addr(msk, local, &addrs[i]);
 
 	return i;
 }
@@ -314,6 +333,7 @@ static void mptcp_mpc_endpoint_setup(struct mptcp_sock *msk)
 	pernet = pm_nl_get_pernet_from_msk(msk);
 
 	mptcp_local_address((struct sock_common *)msk->first, &mpc_addr);
+	mpc_addr.port = 0; /* entries for ID0 don't have a specific port */
 	rcu_read_lock();
 	entry = __lookup_addr(pernet, &mpc_addr);
 	if (entry) {
@@ -368,7 +388,7 @@ static void mptcp_pm_create_subflow_or_signal_addr(struct mptcp_sock *msk)
 
 		/* Special case for ID0: set the correct ID */
 		endp_id = local.addr.id;
-		if (endp_id == msk->mpc_endpoint_id)
+		if (endp_id == msk->mpc_endpoint_id && local.addr.port == 0)
 			local.addr.id = 0;
 
 		/* If the alloc fails, we are on memory pressure, not worth
@@ -409,9 +429,11 @@ subflow:
 		__clear_bit(local.addr.id, msk->pm.id_avail_bitmap);
 
 		/* Special case for ID0: set the correct ID */
-		if (local.addr.id == msk->mpc_endpoint_id)
+		if (local.addr.id == msk->mpc_endpoint_id && !local.addr.port)
 			local.addr.id = 0;
-		else /* local_addr_used is not decr for ID 0 */
+
+		/* local_addr_used is not decr for ID 0 */
+		if (local.addr.id)
 			msk->pm.local_addr_used++;
 
 		nr = fill_remote_addresses_vec(msk, &local.addr, fullmesh,
@@ -432,7 +454,7 @@ exit:
 	 * case. This avoids issues later when removing the endpoint and calling
 	 * __mark_subflow_endp_available(), which expects the increment here.
 	 */
-	if (signal_and_subflow && local.addr.id != msk->mpc_endpoint_id)
+	if (signal_and_subflow && local.addr.id)
 		msk->pm.local_addr_used++;
 
 	mptcp_pm_nl_check_work_pending(msk);
@@ -915,7 +937,14 @@ static int mptcp_pm_nl_create_listen_socket(struct sock *sk,
 	if (!err)
 		mptcp_event_pm_listener(ssk, MPTCP_EVENT_LISTENER_CREATED);
 	release_sock(ssk);
-	return err;
+	if (err) {
+		/* the subflow is back in TCP_CLOSE: like in mptcp_listen() */
+		inet_sk_state_store(newsk, TCP_CLOSE);
+		return err;
+	}
+
+	sock_prot_inuse_add(sock_net(newsk), newsk->sk_prot, 1);
+	return 0;
 }
 
 int mptcp_pm_nl_get_local_id(struct mptcp_sock *msk,
@@ -977,6 +1006,7 @@ static int mptcp_nl_add_subflow_or_signal_addr(struct net *net,
 
 		/* if the endp linked to the init sf is re-added with a != ID */
 		mptcp_local_address((struct sock_common *)msk, &mpc_addr);
+		mpc_addr.port = 0; /* entries for ID0 don't have a port */
 
 		lock_sock(sk);
 		spin_lock_bh(&msk->pm.lock);
@@ -1271,6 +1301,7 @@ again:
 	if (!more) {
 		bitmap_fill(msk->pm.id_avail_bitmap, MPTCP_PM_MAX_ADDR_ID + 1);
 		msk->pm.local_addr_used = 0;
+		msk->mpc_endpoint_id = 0;
 	}
 	spin_unlock_bh(&msk->pm.lock);
 
