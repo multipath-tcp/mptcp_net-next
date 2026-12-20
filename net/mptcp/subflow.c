@@ -963,7 +963,7 @@ create_child:
 		}
 
 		/* ssk inherits options of listener sk */
-		ctx->setsockopt_seq = listener->setsockopt_seq;
+		ctx->setsockopt_seq = READ_ONCE(listener->setsockopt_seq);
 
 		if (ctx->mp_capable) {
 			ctx->conn = mptcp_sk_clone_init(listener->conn, &mp_opt, child, req);
