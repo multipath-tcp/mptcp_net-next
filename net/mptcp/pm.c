@@ -425,11 +425,16 @@ static void mptcp_pm_add_addr_timer(struct timer_list *timer)
 		mptcp_pm_subflow_established(msk);
 
 out:
-	if (timeout)
+	if (timeout) {
 		sk_reset_timer(sk, timer, jiffies + timeout);
-	else
+	} else {
 		/* if sock_put calls sk_free: avoid waiting for this timer */
-		entry->timer_done = true;
+		spin_lock_bh(&msk->pm.lock);
+		/* the userspace PM can re-arm the timer under pm.lock */
+		if (!timer_pending(timer))
+			entry->timer_done = true;
+		spin_unlock_bh(&msk->pm.lock);
+	}
 	bh_unlock_sock(sk);
 	sock_put(sk);
 }
