@@ -4444,7 +4444,7 @@ struct sock *mptcp_sk_clone_init(const struct sock *sk,
 	WRITE_ONCE(msk->snd_nxt, msk->write_seq);
 	WRITE_ONCE(msk->snd_una, msk->write_seq);
 	WRITE_ONCE(msk->wnd_end, msk->snd_nxt + tcp_sk(ssk)->snd_wnd);
-	msk->setsockopt_seq = mptcp_sk(sk)->setsockopt_seq;
+	msk->setsockopt_seq = READ_ONCE(mptcp_sk(sk)->setsockopt_seq);
 	mptcp_init_sched(msk, mptcp_sk(sk)->sched);
 
 	/* passive msk is created after the first/MPC subflow */

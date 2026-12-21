@@ -61,7 +61,8 @@ static void sockopt_seq_inc(struct mptcp_sock *msk)
 {
 	u32 seq = (msk->setsockopt_seq + 1) & 0x00ffffff;
 
-	msk->setsockopt_seq = sockopt_seq_reset((struct sock *)msk) + seq;
+	WRITE_ONCE(msk->setsockopt_seq,
+		   sockopt_seq_reset((struct sock *)msk) + seq);
 }
 
 static int mptcp_get_int_option(struct mptcp_sock *msk, sockptr_t optval,
@@ -128,7 +129,7 @@ static void mptcp_sol_socket_sync_intval(struct mptcp_sock *msk, int optname, in
 			break;
 		}
 
-		subflow->setsockopt_seq = msk->setsockopt_seq;
+		WRITE_ONCE(subflow->setsockopt_seq, msk->setsockopt_seq);
 		unlock_sock_fast(ssk, slow);
 	}
 
@@ -298,7 +299,7 @@ static int mptcp_setsockopt_sol_socket_linger(struct mptcp_sock *msk, sockptr_t 
 			sock_set_flag(ssk, SOCK_LINGER);
 		}
 
-		subflow->setsockopt_seq = msk->setsockopt_seq;
+		WRITE_ONCE(subflow->setsockopt_seq, msk->setsockopt_seq);
 		unlock_sock_fast(ssk, slow);
 	}
 
@@ -715,7 +716,7 @@ static int mptcp_setsockopt_sol_tcp_congestion(struct mptcp_sock *msk, sockptr_t
 		err = tcp_set_congestion_control(ssk, name, true, cap_net_admin);
 		if (err < 0 && ret == 0)
 			ret = err;
-		subflow->setsockopt_seq = msk->setsockopt_seq;
+		WRITE_ONCE(subflow->setsockopt_seq, msk->setsockopt_seq);
 		release_sock(ssk);
 	}
 
@@ -1725,7 +1726,7 @@ void mptcp_sockopt_sync_locked(struct mptcp_sock *msk, struct sock *ssk)
 	if (READ_ONCE(subflow->setsockopt_seq) != msk->setsockopt_seq) {
 		sync_socket_options(msk, ssk);
 
-		subflow->setsockopt_seq = msk->setsockopt_seq;
+		WRITE_ONCE(subflow->setsockopt_seq, msk->setsockopt_seq);
 	}
 }
 
