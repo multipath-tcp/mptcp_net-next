@@ -2334,6 +2334,7 @@ static void lan78xx_mac_link_down(struct phylink_config *config,
 	int ret;
 
 	netif_stop_queue(net);
+	timer_delete(&dev->stat_monitor);
 
 	/* MAC reset will not de-assert TXEN/RXEN, we need to stop them
 	 * manually before reset. TX and RX should be disabled before running
@@ -2569,6 +2570,11 @@ static void lan78xx_mac_link_up(struct phylink_config *config,
 	if (ret < 0)
 		goto link_up_fail;
 
+	if (!timer_pending(&dev->stat_monitor)) {
+		dev->delta = 1;
+		mod_timer(&dev->stat_monitor,
+			  jiffies + STAT_UPDATE_TIMER);
+	}
 	netif_start_queue(net);
 
 	return;
@@ -2654,7 +2660,7 @@ static int lan78xx_set_fixed_link(struct lan78xx_net *dev)
 	};
 
 	netdev_info(dev->net,
-		    "No PHY found on LAN7801 – using fixed link instead (e.g. EVB-KSZ9897-1)\n");
+		    "No PHY found on LAN7801 - using fixed link instead (e.g. EVB-KSZ9897-1)\n");
 
 	return phylink_set_fixed_link(dev->phylink, &state);
 }
