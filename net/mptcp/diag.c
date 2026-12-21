@@ -29,6 +29,13 @@ static int subflow_get_info(struct sock *sk, struct sk_buff *skb, bool net_admin
 
 	slow = lock_sock_fast(sk);
 	rcu_read_lock();
+	/* tcp_cleanup_ulp() clears icsk_ulp_ops after subflow_ulp_release()
+	 * queued the context for freeing, but leaves icsk_ulp_data dangling.
+	 */
+	if (!inet_csk(sk)->icsk_ulp_ops) {
+		err = 0;
+		goto nla_failure;
+	}
 	sf = rcu_dereference(inet_csk(sk)->icsk_ulp_data);
 	if (!sf) {
 		err = 0;
