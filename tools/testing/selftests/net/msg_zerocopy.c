@@ -5,6 +5,7 @@
  *
  * PF_INET/PF_INET6
  * - SOCK_STREAM
+ * - SOCK_STREAM with IPPROTO_MPTCP
  * - SOCK_DGRAM
  * - SOCK_DGRAM with UDP_CORK
  * - SOCK_RAW
@@ -58,6 +59,8 @@
 #include <unistd.h>
 #include <linux/rds.h>
 
+#include "../kselftest.h"
+
 #ifndef SO_EE_ORIGIN_ZEROCOPY
 #define SO_EE_ORIGIN_ZEROCOPY		5
 #endif
@@ -72,6 +75,10 @@
 
 #ifndef MSG_ZEROCOPY
 #define MSG_ZEROCOPY	0x4000000
+#endif
+
+#ifndef IPPROTO_MPTCP
+#define IPPROTO_MPTCP	262
 #endif
 
 static int  cfg_cork;
@@ -470,7 +477,7 @@ static void do_recv_completions(int fd, int domain)
 }
 
 /* Wait for all remaining completions on the errqueue */
-static void do_recv_remaining_completions(int fd, int domain)
+static void do_recv_remaining_completions(int fd, int domain, int protocol)
 {
 	int64_t tstop = gettimeofday_ms() + cfg_waittime_ms;
 
@@ -480,9 +487,12 @@ static void do_recv_remaining_completions(int fd, int domain)
 			do_recv_completions(fd, domain);
 	}
 
-	if (completions < expected_completions)
+	if (completions < expected_completions) {
 		fprintf(stderr, "missing notifications: %lu < %lu\n",
 			completions, expected_completions);
+		if (protocol == IPPROTO_MPTCP)
+			exitcode = KSFT_FAIL;
+	}
 }
 
 static void do_tx(int domain, int type, int protocol)
@@ -567,7 +577,7 @@ static void do_tx(int domain, int type, int protocol)
 	} while (gettimeofday_ms() < tstop);
 
 	if (cfg_zerocopy)
-		do_recv_remaining_completions(fd, domain);
+		do_recv_remaining_completions(fd, domain, protocol);
 
 	if (close(fd))
 		error(1, errno, "close");
@@ -798,6 +808,33 @@ static void parse_opts(int argc, char **argv)
 		usage(argv[0]);
 }
 
+static void check_mptcp_support(int family, bool zerocopy)
+{
+	int fd = socket(family, SOCK_STREAM, IPPROTO_MPTCP);
+	int val = 1;
+	int err;
+
+	if (fd == -1) {
+		/* Kernels predating MPTCP reject protocol 262 with EINVAL. */
+		if (errno == EPROTONOSUPPORT || errno == EAFNOSUPPORT ||
+		    errno == ENOPROTOOPT || errno == EINVAL)
+			exit(KSFT_SKIP);
+		error(KSFT_FAIL, errno, "socket MPTCP");
+	}
+	if (zerocopy) {
+		if (setsockopt(fd, SOL_SOCKET, SO_ZEROCOPY,
+			       &val, sizeof(val))) {
+			err = errno;
+			close(fd);
+			if (err == EOPNOTSUPP || err == ENOPROTOOPT)
+				exit(KSFT_SKIP);
+			error(KSFT_FAIL, err, "setsockopt SO_ZEROCOPY");
+		}
+	}
+	close(fd);
+	exit(0);
+}
+
 int main(int argc, char **argv)
 {
 	const char *cfg_test;
@@ -820,6 +857,10 @@ int main(int argc, char **argv)
 		do_test(cfg_family, SOCK_DGRAM, 0);
 	else if (!strcmp(cfg_test, "rds"))
 		do_test(PF_RDS, SOCK_SEQPACKET, 0);
+	else if (!strcmp(cfg_test, "check"))
+		check_mptcp_support(cfg_family, cfg_zerocopy);
+	else if (!strcmp(cfg_test, "mptcp"))
+		do_test(cfg_family, SOCK_STREAM, IPPROTO_MPTCP);
 	else
 		error(1, 0, "unknown cfg_test %s", cfg_test);
 
