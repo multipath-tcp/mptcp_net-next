@@ -459,6 +459,7 @@ bool mptcp_pm_announced_alloc(struct mptcp_sock *msk,
 		return false;
 
 	list_add(&add_entry->list, &msk->pm.anno_list);
+	msk->pm.add_addr_signaled++;
 
 	add_entry->addr = *addr;
 	add_entry->sock = msk;
