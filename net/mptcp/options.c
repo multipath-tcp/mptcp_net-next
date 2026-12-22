@@ -1016,6 +1016,10 @@ static bool check_fully_established(struct mptcp_sock *msk, struct sock *ssk,
 		goto check_notify;
 	}
 
+	/* no MP_JOIN handshake, e.g. a reset in reply to the SYN */
+	if (unlikely(subflow->request_join && !subflow->mp_join))
+		return false;
+
 	/* we must process OoO packets before the first subflow is fully
 	 * established. OoO packets are instead a protocol violation
 	 * for MP_JOIN subflows as the peer must not send any data
