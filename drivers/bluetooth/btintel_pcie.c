@@ -1182,9 +1182,9 @@ btintel_pcie_apply_yoyo_config_sets(struct btintel_pcie_data *data,
 			continue;
 		}
 
+		mutex_lock(&data->mac_access_lock);
 		if (config_set->config_set_type == BTINTEL_PCIE_CFGSET_PERIPH_MAC ||
 		    config_set->config_set_type == BTINTEL_PCIE_CFGSET_DEVICE_MEM) {
-			mutex_lock(&data->mac_access_lock);
 			ret = btintel_pcie_get_mac_access(data);
 			if (ret) {
 				BT_WARN("YoYo: MAC access failed for config set (%d), skipping",
@@ -1255,10 +1255,9 @@ btintel_pcie_apply_yoyo_config_sets(struct btintel_pcie_data *data,
 		}
 
 		if (config_set->config_set_type == BTINTEL_PCIE_CFGSET_PERIPH_MAC ||
-		    config_set->config_set_type == BTINTEL_PCIE_CFGSET_DEVICE_MEM) {
+		    config_set->config_set_type == BTINTEL_PCIE_CFGSET_DEVICE_MEM)
 			btintel_pcie_release_mac_access(data);
-			mutex_unlock(&data->mac_access_lock);
-		}
+		mutex_unlock(&data->mac_access_lock);
 	}
 }
 
