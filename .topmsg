@@ -1,2 +1,15 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-use-refcount_inc_not_zero_acquire-in-token-lookups
+From: Yang Wang <wangyang25@otcaix.iscas.ac.cn>
+Subject: [PATCH] mptcp: use refcount_inc_not_zero_acquire() in token lookups
+
+mptcp_token_get_sock() and mptcp_token_iter_next() call
+refcount_inc_not_zero() and immediately inspect socket fields such as
+msk->token and sock_net(sk). Using refcount_inc_not_zero_acquire()
+expresses the required acquire ordering before reading those fields.
+
+Found by static analysis and manual code review. Not triggered at
+runtime and not tested on weakly ordered hardware.
+
+Fixes: 2c5ebd001d4f ("mptcp: refactor token container")
+Reported-by: Hang Nan <2122295973@qq.com>
+Signed-off-by: Yang Wang <wangyang25@otcaix.iscas.ac.cn>
+Reviewed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
