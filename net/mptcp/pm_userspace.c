@@ -241,7 +241,10 @@ int mptcp_pm_nl_announce_doit(struct sk_buff *skb, struct genl_info *info)
 	if (err < 0)
 		goto announce_err;
 
-	if (addr_val.addr.id == 0) {
+	/* The ID0 has to be explicitly set, and its entry has no port */
+	if (addr_val.addr.id == 0 &&
+	    (addr_val.addr.port ||
+	     !nla_find_nested(addr, MPTCP_PM_ADDR_ATTR_ID))) {
 		NL_SET_ERR_MSG_ATTR(info->extack, addr, "invalid addr id");
 		err = -EINVAL;
 		goto announce_err;
