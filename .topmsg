@@ -1,2 +1,6 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mailmap-add-entry-for-Gang-Yan
+From: Gang Yan <yangang@kylinos.cn>
+Subject: [PATCH] mailmap: add entry for Gang Yan
+
+Map my KylinOS email address to the active email address.
+
+Signed-off-by: Gang Yan <yangang@kylinos.cn>
