@@ -1769,10 +1769,14 @@ void net_zcopy_register(enum ubuf_info_type type, ubuf_complete_fn fn);
 void net_zcopy_complete(struct sk_buff *skb, struct ubuf_info *uarg,
 			bool zerocopy_success);
 
+size_t msg_zerocopy_charge(const struct iov_iter *iter, struct ubuf_info *ubuf,
+			   unsigned int *old_pages);
 struct ubuf_info *msg_zerocopy_realloc(struct sock *sk, size_t size,
 				       struct ubuf_info *uarg, bool devmem);
 
 void msg_zerocopy_put_abort(struct ubuf_info *uarg, bool have_uref);
+void msg_zerocopy_abort(struct ubuf_info *ubuf, size_t charge,
+			unsigned int old_pages);
 
 struct net_devmem_dmabuf_binding;
 

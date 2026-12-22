@@ -64,6 +64,7 @@
 #include <linux/mpls.h>
 #include <linux/kcov.h>
 #include <linux/iov_iter.h>
+#include <linux/overflow.h>
 #include <linux/crc32.h>
 #include <kunit/visibility.h>
 
@@ -1780,6 +1781,35 @@ static inline struct sk_buff *skb_from_uarg(struct ubuf_info_msgzc *uarg)
 	return container_of((void *)uarg, struct sk_buff, cb);
 }
 
+/* msg_zerocopy_realloc() accounts for two pages beyond the byte count.
+ * Short, discontiguous iovecs can cover more pages than that.
+ */
+size_t msg_zerocopy_charge(const struct iov_iter *iter, struct ubuf_info *ubuf,
+			   unsigned int *old_pages)
+{
+	size_t len = iov_iter_count(iter);
+	int pages;
+
+	/* An append may be exempt from RLIMIT_MEMLOCK even if earlier
+	 * sends on the same ubuf were charged.
+	 */
+	*old_pages = 0;
+	if (ubuf && ubuf->type == UBUF_TYPE_MSG_ZEROCOPY) {
+		struct mmpin *mmp = &uarg_to_msgzc(ubuf)->mmp;
+
+		if (mmp->user)
+			*old_pages = mmp->num_pg;
+	}
+
+	if (!iter_is_iovec(iter))
+		return len;
+
+	pages = iov_iter_npages(iter, INT_MAX);
+	if (pages > 2)
+		len = max(len, (size_t)(pages - 2) << PAGE_SHIFT);
+	return len;
+}
+
 struct ubuf_info *msg_zerocopy_realloc(struct sock *sk, size_t size,
 				       struct ubuf_info *uarg, bool devmem)
 {
@@ -1801,8 +1831,10 @@ struct ubuf_info *msg_zerocopy_realloc(struct sock *sk, size_t size,
 		}
 
 		uarg_zc = uarg_to_msgzc(uarg);
-		bytelen = uarg_zc->bytelen + size;
-		if (uarg_zc->len == USHRT_MAX - 1 || bytelen > byte_limit) {
+		if (check_add_overflow(uarg_zc->bytelen, size, &bytelen) ||
+		    uarg_zc->len == USHRT_MAX - 1 || bytelen > byte_limit ||
+		    (uarg_zc->mmp.user &&
+		     uarg_zc->mmp.user != current_user())) {
 			/* TCP can create new skb to attach new uarg */
 			if (sk->sk_type == SOCK_STREAM)
 				goto new_alloc;
@@ -1923,6 +1955,31 @@ void msg_zerocopy_put_abort(struct ubuf_info *uarg, bool have_uref)
 		msg_zerocopy_complete(NULL, uarg, true);
 }
 EXPORT_SYMBOL_GPL(msg_zerocopy_put_abort);
+
+/* Undo only the charges added by this append to a shared ubuf. */
+void msg_zerocopy_abort(struct ubuf_info *ubuf, size_t charge,
+			unsigned int old_pages)
+{
+	struct ubuf_info_msgzc *uarg = uarg_to_msgzc(ubuf);
+
+	if (uarg->len > 1) {
+		struct mmpin *mmp = &uarg->mmp;
+
+		uarg->bytelen -= charge;
+		if (mmp->user && mmp->num_pg > old_pages) {
+			struct mmpin extra = *mmp;
+
+			extra.num_pg -= old_pages;
+			if (old_pages)
+				get_uid(extra.user);
+			else
+				mmp->user = NULL;
+			mmp->num_pg = old_pages;
+			mm_unaccount_pinned_pages(&extra);
+		}
+	}
+	net_zcopy_put_abort(ubuf, true);
+}
 
 static void net_zcopy_unregistered(struct sk_buff *skb, struct ubuf_info *uarg,
 				   bool zerocopy_success)
