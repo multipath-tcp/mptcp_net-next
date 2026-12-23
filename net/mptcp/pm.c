@@ -16,7 +16,6 @@ struct mptcp_pm_add_addr {
 	struct list_head	list;
 	struct mptcp_addr_info	addr;
 	u8			retrans_times;
-	bool			timer_done;
 	struct timer_list	timer;
 	struct mptcp_sock	*sock;
 	struct rcu_head		rcu;
@@ -427,9 +426,6 @@ static void mptcp_pm_add_addr_timer(struct timer_list *timer)
 out:
 	if (timeout)
 		sk_reset_timer(sk, timer, jiffies + timeout);
-	else
-		/* if sock_put calls sk_free: avoid waiting for this timer */
-		entry->timer_done = true;
 	bh_unlock_sock(sk);
 	sock_put(sk);
 }
@@ -466,7 +462,6 @@ bool mptcp_pm_announced_alloc(struct mptcp_sock *msk,
 	timer_setup(&add_entry->timer, mptcp_pm_add_addr_timer, 0);
 reset_timer:
 	add_entry->retrans_times = 0;
-	add_entry->timer_done = false;
 	timeout = mptcp_adjust_add_addr_timeout(msk);
 	if (timeout)
 		sk_reset_timer(sk, &add_entry->timer, jiffies + timeout);
@@ -487,8 +482,7 @@ static void mptcp_pm_free_announced_list(struct mptcp_sock *msk)
 	spin_unlock_bh(&msk->pm.lock);
 
 	list_for_each_entry_safe(entry, tmp, &free_list, list) {
-		if (!entry->timer_done)
-			sk_stop_timer_sync(sk, &entry->timer);
+		sk_stop_timer_sync(sk, &entry->timer);
 		kfree_rcu(entry, rcu);
 	}
 }
