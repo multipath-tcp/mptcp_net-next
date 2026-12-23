@@ -1,2 +1,17 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-reject-negative-MPTCP_INFO-lengths
+From: Shawn Shao <shawnq1@163.com>
+Subject: [PATCH] mptcp: reject negative MPTCP_INFO lengths
+
+mptcp_getsockopt_info() reads optlen as a signed int but converts it to
+unsigned int in min_t(). A negative value therefore selects the full
+MPTCP_INFO structure instead of being rejected.
+
+Reject negative lengths before the zero-length check and unsigned
+conversion.
+
+Tested on x86_64 with QEMU TCG. Negative lengths return -EINVAL without
+changing optlen or the output buffer; nonnegative length controls pass.
+
+Link: https://gist.github.com/shaos26/a719048f273e0e3bd14b1fb9feee1e4a
+Fixes: 55c42fa7fa33 ("mptcp: add MPTCP_INFO getsockopt")
+Signed-off-by: Shawn Shao <shawnq1@163.com>
+Reviewed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
