@@ -6,6 +6,7 @@
  * Copyright (c) 2016 John Crispin <john@phrozen.org>
  */
 
+#include <linux/etherdevice.h>
 #include <linux/netdevice.h>
 #include <net/dsa.h>
 #include <linux/if_bridge.h>
@@ -101,7 +102,7 @@ const struct regmap_access_table qca8k_readable_table = {
 	.n_yes_ranges = ARRAY_SIZE(qca8k_readable_ranges),
 };
 
-static int qca8k_busy_wait(struct qca8k_priv *priv, u32 reg, u32 mask)
+int qca8k_busy_wait(struct qca8k_priv *priv, u32 reg, u32 mask)
 {
 	u32 val;
 
@@ -745,9 +746,6 @@ int qca8k_port_enable(struct dsa_switch *ds, int port,
 	qca8k_port_set_status(priv, port, 1);
 	priv->port_enabled_map |= BIT(port);
 
-	if (dsa_is_user_port(ds, port))
-		phy_support_asym_pause(phy);
-
 	return 0;
 }
 
@@ -849,6 +847,11 @@ int qca8k_port_fdb_dump(struct dsa_switch *ds, int port,
 	while (cnt-- && !qca8k_fdb_next(priv, &_fdb, port)) {
 		if (!_fdb.aging)
 			break;
+		/* The ATU is shared by FDB and MDB entries, "bridge fdb show"
+		 * only wants to see unicast addresses
+		 */
+		if (is_multicast_ether_addr(_fdb.mac))
+			continue;
 		is_static = (_fdb.aging == QCA8K_ATU_STATUS_STATIC);
 		ret = cb(_fdb.mac, _fdb.vid, is_static, data);
 		if (ret)
@@ -979,6 +982,62 @@ err:
 	dev_err(priv->dev, "Failed to del mirror port from %d", port);
 }
 
+static int qca8k_port_set_default_vid(struct qca8k_priv *priv, int port,
+				      u16 vid)
+{
+	int ret;
+
+	ret = qca8k_rmw(priv, QCA8K_EGRESS_VLAN(port),
+			QCA8K_EGREES_VLAN_PORT_MASK(port),
+			QCA8K_EGREES_VLAN_PORT(port, vid));
+	if (ret)
+		return ret;
+
+	return qca8k_write(priv, QCA8K_REG_PORT_VLAN_CTRL0(port),
+			   QCA8K_PORT_VLAN_CVID(vid) |
+			   QCA8K_PORT_VLAN_SVID(vid));
+}
+
+static int qca8k_port_set_pvid(struct dsa_switch *ds, int port, u16 pvid)
+{
+	struct qca8k_priv *priv = ds->priv;
+	int ret;
+
+	/* Only program the PVID if VLAN filtering is enabled */
+	if (dsa_port_is_vlan_filtering(dsa_to_port(ds, port))) {
+		ret = qca8k_port_set_default_vid(priv, port, pvid);
+		if (ret)
+			return ret;
+	}
+
+	priv->port_pvid[port] = pvid;
+
+	return 0;
+}
+
+static int qca8k_port_set_vlan_filtering(struct qca8k_priv *priv, int port,
+					 bool vlan_filtering)
+{
+	u32 mode;
+	u16 vid;
+	int ret;
+
+	if (vlan_filtering) {
+		mode = QCA8K_PORT_LOOKUP_VLAN_MODE_SECURE;
+		vid = priv->port_pvid[port];
+	} else {
+		mode = QCA8K_PORT_LOOKUP_VLAN_MODE_NONE;
+		vid = QCA8K_PORT_VID_DEF;
+	}
+
+	ret = qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(port),
+			QCA8K_PORT_LOOKUP_VLAN_MODE_MASK, mode);
+	if (ret)
+		return ret;
+
+	return qca8k_port_set_default_vid(priv, port, vid);
+}
+
 int qca8k_port_vlan_filtering(struct dsa_switch *ds, int port,
 			      bool vlan_filtering,
 			      struct netlink_ext_ack *extack)
@@ -986,15 +1045,9 @@ int qca8k_port_vlan_filtering(struct dsa_switch *ds, int port,
 	struct qca8k_priv *priv = ds->priv;
 	int ret;
 
-	if (vlan_filtering) {
-		ret = qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(port),
-				QCA8K_PORT_LOOKUP_VLAN_MODE_MASK,
-				QCA8K_PORT_LOOKUP_VLAN_MODE_SECURE);
-	} else {
-		ret = qca8k_rmw(priv, QCA8K_PORT_LOOKUP_CTRL(port),
-				QCA8K_PORT_LOOKUP_VLAN_MODE_MASK,
-				QCA8K_PORT_LOOKUP_VLAN_MODE_NONE);
-	}
+	ret = qca8k_port_set_vlan_filtering(priv, port, vlan_filtering);
+	if (ret)
+		qca8k_port_set_vlan_filtering(priv, port, !vlan_filtering);
 
 	return ret;
 }
@@ -1014,19 +1067,13 @@ int qca8k_port_vlan_add(struct dsa_switch *ds, int port,
 		return ret;
 	}
 
-	if (pvid) {
-		ret = qca8k_rmw(priv, QCA8K_EGRESS_VLAN(port),
-				QCA8K_EGREES_VLAN_PORT_MASK(port),
-				QCA8K_EGREES_VLAN_PORT(port, vlan->vid));
-		if (ret)
-			return ret;
+	if (pvid)
+		return qca8k_port_set_pvid(ds, port, vlan->vid);
 
-		ret = qca8k_write(priv, QCA8K_REG_PORT_VLAN_CTRL0(port),
-				  QCA8K_PORT_VLAN_CVID(vlan->vid) |
-				  QCA8K_PORT_VLAN_SVID(vlan->vid));
-	}
+	if (vlan->vid && priv->port_pvid[port] == vlan->vid)
+		return qca8k_port_set_pvid(ds, port, 0);
 
-	return ret;
+	return 0;
 }
 
 int qca8k_port_vlan_del(struct dsa_switch *ds, int port,
@@ -1036,8 +1083,13 @@ int qca8k_port_vlan_del(struct dsa_switch *ds, int port,
 	int ret;
 
 	ret = qca8k_vlan_del(priv, port, vlan->vid);
-	if (ret)
+	if (ret) {
 		dev_err(priv->dev, "Failed to delete VLAN from port %d (%d)", port, ret);
+		return ret;
+	}
+
+	if (vlan->vid && priv->port_pvid[port] == vlan->vid)
+		ret = qca8k_port_set_pvid(ds, port, 0);
 
 	return ret;
 }
