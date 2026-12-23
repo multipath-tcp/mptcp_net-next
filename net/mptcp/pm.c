@@ -385,7 +385,9 @@ static void mptcp_pm_add_addr_timer(struct timer_list *timer)
 	pr_debug("msk=%p\n", msk);
 
 	bh_lock_sock(sk);
-	if (unlikely(inet_sk_state_load(sk) == TCP_CLOSE))
+	/* closed, or after a fallback: the ADD_ADDR can no longer be sent */
+	if (unlikely(inet_sk_state_load(sk) == TCP_CLOSE ||
+		     __mptcp_check_fallback(msk)))
 		goto out;
 
 	if (sock_owned_by_user(sk)) {
