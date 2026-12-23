@@ -575,6 +575,10 @@ fill_local_laminar_endp(struct mptcp_sock *msk, struct mptcp_addr_info *remote,
 		    local->addr.id != msk->mpc_endpoint_id)
 			msk->pm.local_addr_used++;
 
+		/* Special case for ID0: set the correct ID */
+		if (local->addr.id == msk->mpc_endpoint_id)
+			local->addr.id = 0;
+
 		msk->pm.extra_subflows++;
 		found = 1;
 		break;
