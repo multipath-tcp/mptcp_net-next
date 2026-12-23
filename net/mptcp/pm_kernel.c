@@ -695,7 +695,18 @@ static void mptcp_pm_nl_add_addr_received(struct mptcp_sock *msk)
 	remote = msk->pm.remote;
 	mptcp_pm_announce_addr(msk, &remote, true);
 	mptcp_pm_addr_send_ack(msk);
+
+	/* Not fully established: endpoints checked later, once it is */
+	if (!READ_ONCE(msk->fully_established)) {
+		WRITE_ONCE(msk->pm.work_pending, true);
+		return;
+	}
+
 	mptcp_mpc_endpoint_setup(msk);
+
+	/* No subflows can be created: don't mark endpoints as used */
+	if (!mptcp_is_fully_established(sk))
+		return;
 
 	if (has_subflow_daddr(msk, &remote))
 		return;
