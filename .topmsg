@@ -1,2 +1,55 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-pm-ADD_ADDR-rtx-always-stop-the-timer-before-freeing
+From: Albert Ebbensgard <alb@metnir.com>
+Subject: [PATCH] mptcp: pm: ADD_ADDR rtx: always stop the timer before freeing
+
+mptcp_pm_free_announced_list() does not call sk_stop_timer_sync() for
+an entry whose timer handler has set entry->timer_done. The flag was
+added so that the handler's final sock_put() cannot end up waiting for
+its own timer.
+
+With the userspace PM, mptcp_pm_announced_alloc() can re-arm the timer
+of an address that is already announced: under pm.lock, it clears
+timer_done and calls sk_reset_timer(). The handler sets timer_done
+without pm.lock, so nothing orders its store against that re-arm. The
+re-arm can run after the timer was dequeued and before the handler
+takes the socket lock, or, for a msk in TCP_CLOSE, while the handler
+runs, since that path does not look at sock_owned_by_user(). In both
+cases the timer ends up queued with timer_done set, and the entry is
+freed without stopping it:
+
+  BUG: KASAN: slab-use-after-free in __run_timers+0x820/0x880
+  Write of size 8 at addr ffff888003fd9738 by task poc/103
+
+  Allocated by task 105:
+   mptcp_pm_announced_alloc
+   mptcp_pm_nl_announce_doit
+   genl_family_rcv_msg_doit
+
+  Last potentially related work creation:
+   kvfree_call_rcu
+   mptcp_pm_destroy
+   mptcp_destroy
+   __mptcp_destroy_sock
+   __mptcp_close
+
+  The buggy address is located 56 bytes inside of
+   freed 128-byte region [ffff888003fd9700, ffff888003fd9780)
+
+The flag is not needed here: sock_put() -> sk_free() -> __sk_destruct()
+only calls sk->sk_destruct(), MPTCP does not set one, and
+mptcp_pm_free_announced_list() is only reached through
+mptcp_destroy_common(), from mptcp_destroy() and mptcp_disconnect().
+The handler can then never end up waiting for its own timer. Remove
+timer_done, and always stop the timer before the entry is freed.
+
+5.15.y is different: mptcp_sock_destruct() still calls
+mptcp_destroy_common() there, so the flag has to stay. That tree has no
+userspace PM and is not affected by this issue.
+
+This issue was found with an LLM-based code research harness. The
+reproducer and this fix were written with its assistance. The fix was
+tested on a KASAN kernel with the reproducer, and with a test-only
+delay in the handler that forces the first ordering.
+
+Fixes: b7b9a4615697 ("mptcp: pm: ADD_ADDR rtx: free sk if last")
+Signed-off-by: Albert Ebbensgard <alb@metnir.com>
+Reviewed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
