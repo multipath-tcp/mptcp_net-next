@@ -1137,6 +1137,7 @@ static int mptcp_nl_remove_subflow_and_signal_addr(struct net *net,
 
 	while ((msk = mptcp_token_iter_next(net, &s_slot, &s_num)) != NULL) {
 		struct sock *sk = (struct sock *)msk;
+		u32 token = READ_ONCE(msk->token);
 		bool remove_subflow;
 
 		if (!READ_ONCE(msk->fully_established) ||
@@ -1144,6 +1145,10 @@ static int mptcp_nl_remove_subflow_and_signal_addr(struct net *net,
 			goto next;
 
 		lock_sock(sk);
+		/* disconnected in the meantime: not for the next connection */
+		if (!READ_ONCE(msk->fully_established) || token != msk->token)
+			goto unlock;
+
 		remove_subflow = mptcp_pm_has_subflow_saddr(msk, addr);
 		mptcp_pm_remove_announced(msk, addr, remove_subflow &&
 					  !(entry->flags & MPTCP_PM_ADDR_FLAG_IMPLICIT));
@@ -1161,6 +1166,7 @@ static int mptcp_nl_remove_subflow_and_signal_addr(struct net *net,
 
 		if (msk->mpc_endpoint_id == entry->addr.id)
 			msk->mpc_endpoint_id = 0;
+unlock:
 		release_sock(sk);
 
 next:
@@ -1182,6 +1188,7 @@ static int mptcp_nl_remove_id_zero_address(struct net *net,
 
 	while ((msk = mptcp_token_iter_next(net, &s_slot, &s_num)) != NULL) {
 		struct sock *sk = (struct sock *)msk;
+		u32 token = READ_ONCE(msk->token);
 		struct mptcp_addr_info msk_local;
 		struct mptcp_addr_info anno_addr;
 		bool announced;
@@ -1196,6 +1203,10 @@ static int mptcp_nl_remove_id_zero_address(struct net *net,
 			goto next;
 
 		lock_sock(sk);
+		/* disconnected in the meantime: not for the next connection */
+		if (!READ_ONCE(msk->fully_established) || token != msk->token)
+			goto unlock;
+
 		/* Drop a possibly pending ADD_ADDR for this address. */
 		anno_addr = msk_local;
 		anno_addr.port = 0;
@@ -1207,6 +1218,7 @@ static int mptcp_nl_remove_id_zero_address(struct net *net,
 		mptcp_pm_rm_subflow(msk, &list);
 		__mark_subflow_endp_available(msk, 0);
 		spin_unlock_bh(&msk->pm.lock);
+unlock:
 		release_sock(sk);
 
 next:
