@@ -195,6 +195,21 @@ bool mptcp_pm_announced_remove(struct mptcp_sock *msk,
 	return ret;
 }
 
+/* Return the ID announced with this specific address and port, 0 if none */
+static u8 mptcp_pm_announced_get_id(struct mptcp_sock *msk,
+				    const struct mptcp_addr_info *addr)
+{
+	struct mptcp_pm_add_addr *entry;
+	u8 id;
+
+	spin_lock_bh(&msk->pm.lock);
+	entry = mptcp_pm_announced_lookup(msk, addr);
+	id = entry ? entry->addr.id : 0;
+	spin_unlock_bh(&msk->pm.lock);
+
+	return id;
+}
+
 bool mptcp_pm_announced_has_ssk(struct mptcp_sock *msk, const struct sock *ssk)
 {
 	struct mptcp_pm_add_addr *entry;
@@ -1062,8 +1077,12 @@ int mptcp_pm_get_local_id(struct mptcp_sock *msk, struct sock_common *skc)
 	mptcp_local_address((struct sock_common *)msk, &msk_local);
 	mptcp_local_address((struct sock_common *)skc, &skc_local.addr);
 	if (mptcp_addresses_equal(&msk_local, &skc_local.addr, false) &&
-	    !mptcp_pm_is_userspace(msk))
+	    !mptcp_pm_is_userspace(msk)) {
+		/* Could be announced with another port, and so another ID */
+		if (skc_local.addr.port != msk_local.port)
+			return mptcp_pm_announced_get_id(msk, &skc_local.addr);
 		return 0;
+	}
 
 	skc_local.addr.id = 0;
 	skc_local.flags = MPTCP_PM_ADDR_FLAG_IMPLICIT;
