@@ -42,7 +42,7 @@ static void syntax(char *argv[])
 	fprintf(stderr, "\tlimits [<rcv addr max> <subflow max>]\n");
 	fprintf(stderr, "\tevents\n");
 	fprintf(stderr, "\tlisten <local-ip> <local-port>\n");
-	exit(0);
+	exit(1);
 }
 
 static int init_genl_req(char *data, int family, int cmd, int version)
@@ -239,8 +239,16 @@ static int do_nl_req(int fd, struct nlmsghdr *nh, int len, int max)
 	rem = ret;
 	/* Beware: the NLMSG_NEXT macro updates the 'rem' argument */
 	for (; NLMSG_OK(nh, rem); nh = NLMSG_NEXT(nh, rem)) {
-		if (nh->nlmsg_type == NLMSG_DONE)
+		if (nh->nlmsg_type == NLMSG_DONE) {
+			int dump_err = *(int *)NLMSG_DATA(nh);
+
+			if (dump_err) {
+				fprintf(stderr, "netlink dump error %d (%s)\n",
+					dump_err, strerror(-dump_err));
+				err = 1;
+			}
 			break;
+		}
 
 		if (nh->nlmsg_type == NLMSG_ERROR && nl_error(nh))
 			err = 1;
