@@ -165,13 +165,68 @@ void mptcp_subflow_set_scheduled(struct mptcp_subflow_context *subflow,
 	WRITE_ONCE(subflow->scheduled, scheduled);
 }
 
-int mptcp_sched_get_send(struct mptcp_sock *msk)
+__bpf_kfunc void mptcp_subflow_set_avoid(struct mptcp_subflow_context *subflow,
+					 u32 avoid)
+{
+	WRITE_ONCE(subflow->avoid, !!avoid);
+}
+
+enum mptcp_sched_subflow_state {
+	MPTCP_SCHED_SUBFLOW_NONE,
+	MPTCP_SCHED_SUBFLOW_AVOIDED_ONLY,
+	MPTCP_SCHED_SUBFLOW_ELIGIBLE,
+};
+
+static enum mptcp_sched_subflow_state
+mptcp_sched_get_subflow_state(struct mptcp_sock *msk)
+{
+	struct mptcp_subflow_context *subflow;
+	bool avoided = false;
+	bool eligible = false;
+
+	mptcp_for_each_subflow(msk, subflow) {
+		if (!READ_ONCE(subflow->scheduled))
+			continue;
+
+		if (READ_ONCE(subflow->avoid))
+			avoided = true;
+		else
+			eligible = true;
+	}
+
+	if (eligible && avoided) {
+		mptcp_for_each_subflow(msk, subflow) {
+			if (READ_ONCE(subflow->scheduled) &&
+			    READ_ONCE(subflow->avoid))
+				mptcp_subflow_set_scheduled(subflow, false);
+		}
+	}
+
+	if (eligible)
+		return MPTCP_SCHED_SUBFLOW_ELIGIBLE;
+
+	return avoided ? MPTCP_SCHED_SUBFLOW_AVOIDED_ONLY :
+		MPTCP_SCHED_SUBFLOW_NONE;
+}
+
+static void mptcp_sched_clear_scheduled(struct mptcp_sock *msk)
 {
 	struct mptcp_subflow_context *subflow;
 
+	mptcp_for_each_subflow(msk, subflow) {
+		if (READ_ONCE(subflow->scheduled))
+			mptcp_subflow_set_scheduled(subflow, false);
+	}
+}
+
+int mptcp_sched_get_send(struct mptcp_sock *msk)
+{
+	enum mptcp_sched_subflow_state state;
+	int err;
+
 	msk_owned_by_me(msk);
 
-	/* the following check is moved out of mptcp_subflow_get_send */
+	/* Fallback uses the first subflow as a plain TCP socket. */
 	if (__mptcp_check_fallback(msk)) {
 		if (msk->first &&
 		    __tcp_can_send(msk->first) &&
@@ -182,34 +237,82 @@ int mptcp_sched_get_send(struct mptcp_sock *msk)
 		return -EINVAL;
 	}
 
-	mptcp_for_each_subflow(msk, subflow) {
-		if (READ_ONCE(subflow->scheduled))
-			return 0;
+	state = mptcp_sched_get_subflow_state(msk);
+	if (state == MPTCP_SCHED_SUBFLOW_ELIGIBLE)
+		return 0;
+
+	if (state == MPTCP_SCHED_SUBFLOW_AVOIDED_ONLY) {
+		mptcp_sched_clear_scheduled(msk);
+		return mptcp_sched_default_get_send(msk);
 	}
 
 	if (msk->sched == &mptcp_sched_default || !msk->sched)
+		err = mptcp_sched_default_get_send(msk);
+	else
+		err = msk->sched->get_send(msk);
+
+	state = mptcp_sched_get_subflow_state(msk);
+	if (state == MPTCP_SCHED_SUBFLOW_ELIGIBLE)
+		return 0;
+
+	if (state == MPTCP_SCHED_SUBFLOW_AVOIDED_ONLY) {
+		if (err) {
+			mptcp_sched_clear_scheduled(msk);
+			return err;
+		}
+
+		if (msk->sched == &mptcp_sched_default || !msk->sched)
+			return 0;
+
+		mptcp_sched_clear_scheduled(msk);
 		return mptcp_sched_default_get_send(msk);
-	return msk->sched->get_send(msk);
+	}
+
+	return err;
 }
 
 int mptcp_sched_get_retrans(struct mptcp_sock *msk)
 {
-	struct mptcp_subflow_context *subflow;
+	enum mptcp_sched_subflow_state state;
+	int err;
 
 	msk_owned_by_me(msk);
 
-	/* the following check is moved out of mptcp_subflow_get_retrans */
 	if (__mptcp_check_fallback(msk))
 		return -EINVAL;
 
-	mptcp_for_each_subflow(msk, subflow) {
-		if (READ_ONCE(subflow->scheduled))
-			return 0;
+	state = mptcp_sched_get_subflow_state(msk);
+	if (state == MPTCP_SCHED_SUBFLOW_ELIGIBLE)
+		return 0;
+
+	if (state == MPTCP_SCHED_SUBFLOW_AVOIDED_ONLY) {
+		mptcp_sched_clear_scheduled(msk);
+		return mptcp_sched_default_get_retrans(msk);
 	}
 
 	if (msk->sched == &mptcp_sched_default || !msk->sched)
+		err = mptcp_sched_default_get_retrans(msk);
+	else if (msk->sched->get_retrans)
+		err = msk->sched->get_retrans(msk);
+	else
+		err = msk->sched->get_send(msk);
+
+	state = mptcp_sched_get_subflow_state(msk);
+	if (state == MPTCP_SCHED_SUBFLOW_ELIGIBLE)
+		return 0;
+
+	if (state == MPTCP_SCHED_SUBFLOW_AVOIDED_ONLY) {
+		if (err) {
+			mptcp_sched_clear_scheduled(msk);
+			return err;
+		}
+
+		if (msk->sched == &mptcp_sched_default || !msk->sched)
+			return 0;
+
+		mptcp_sched_clear_scheduled(msk);
 		return mptcp_sched_default_get_retrans(msk);
-	if (msk->sched->get_retrans)
-		return msk->sched->get_retrans(msk);
-	return msk->sched->get_send(msk);
+	}
+
+	return err;
 }

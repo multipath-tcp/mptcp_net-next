@@ -1692,26 +1692,30 @@ bool mptcp_subflow_active(struct mptcp_subflow_context *subflow)
  */
 struct sock *mptcp_subflow_get_send(struct mptcp_sock *msk)
 {
-	struct subflow_send_info send_info[SSK_MODE_MAX];
+	struct subflow_send_info send_info[SSK_MODE_MAX][2];
 	struct mptcp_subflow_context *subflow;
 	struct sock *sk = (struct sock *)msk;
 	u32 pace, burst, wmem;
-	int i, nr_active = 0;
+	int i, j, nr_active = 0;
 	struct sock *ssk;
 	u64 linger_time;
 	long tout = 0;
 
-	/* pick the subflow with the lower wmem/wspace ratio */
+	/* Pick the subflow with the lower wmem/wspace ratio. */
 	for (i = 0; i < SSK_MODE_MAX; ++i) {
-		send_info[i].ssk = NULL;
-		send_info[i].linger_time = -1;
+		for (j = 0; j < 2; ++j) {
+			send_info[i][j].ssk = NULL;
+			send_info[i][j].linger_time = -1;
+		}
 	}
 
 	mptcp_for_each_subflow(msk, subflow) {
 		bool backup = subflow->backup || subflow->request_bkup;
+		bool avoid = READ_ONCE(subflow->avoid);
+		int mode = backup ? SSK_MODE_BACKUP : SSK_MODE_ACTIVE;
 
 		trace_mptcp_subflow_get_send(subflow);
-		ssk =  mptcp_subflow_tcp_sock(subflow);
+		ssk = mptcp_subflow_tcp_sock(subflow);
 		if (!mptcp_subflow_active(subflow))
 			continue;
 
@@ -1726,17 +1730,29 @@ struct sock *mptcp_subflow_get_send(struct mptcp_sock *msk)
 				continue;
 		}
 
-		linger_time = div_u64((u64)READ_ONCE(ssk->sk_wmem_queued) << 32, pace);
-		if (linger_time < send_info[backup].linger_time) {
-			send_info[backup].ssk = ssk;
-			send_info[backup].linger_time = linger_time;
+		linger_time = div_u64((u64)READ_ONCE(ssk->sk_wmem_queued) << 32,
+				      pace);
+		if (linger_time < send_info[mode][avoid].linger_time) {
+			send_info[mode][avoid].ssk = ssk;
+			send_info[mode][avoid].linger_time = linger_time;
 		}
 	}
 	__mptcp_set_timeout(sk, tout);
 
-	/* pick the best backup if no other subflow is active */
-	if (!nr_active)
-		send_info[SSK_MODE_ACTIVE].ssk = send_info[SSK_MODE_BACKUP].ssk;
+	/* Use backup subflows only if no non-backup subflow is active. */
+	if (!nr_active) {
+		for (j = 0; j < 2; ++j)
+			send_info[SSK_MODE_ACTIVE][j] =
+				send_info[SSK_MODE_BACKUP][j];
+	}
+
+	/*
+	 * Prefer non-avoided subflows within the selected active/backup
+	 * class. Use avoided subflows only when no preferred candidate exists.
+	 */
+	ssk = send_info[SSK_MODE_ACTIVE][0].ssk;
+	if (!ssk)
+		ssk = send_info[SSK_MODE_ACTIVE][1].ssk;
 
 	/* According to the blest algorithm, to avoid HoL blocking for the
 	 * faster flow, we need to:
@@ -1749,7 +1765,6 @@ struct sock *mptcp_subflow_get_send(struct mptcp_sock *msk)
 	 * the queued mem, which basically ensure the above. We just need
 	 * to check that subflow has a non empty cwin.
 	 */
-	ssk = send_info[SSK_MODE_ACTIVE].ssk;
 	if (!ssk || !sk_stream_memory_free(ssk))
 		return NULL;
 
@@ -2646,37 +2661,50 @@ static void mptcp_tout_timer(struct timer_list *t)
  */
 struct sock *mptcp_subflow_get_retrans(struct mptcp_sock *msk)
 {
-	struct sock *backup = NULL, *pick = NULL;
+	struct sock *backup[2] = {};
+	struct sock *pick[2] = {};
 	struct mptcp_subflow_context *subflow;
 	int min_stale_count = INT_MAX;
 
 	mptcp_for_each_subflow(msk, subflow) {
 		struct sock *ssk = mptcp_subflow_tcp_sock(subflow);
+		bool avoid = READ_ONCE(subflow->avoid);
 
 		if (!__mptcp_subflow_active(subflow))
 			continue;
 
 		/* still data outstanding at TCP level? skip this */
 		if (!tcp_rtx_and_write_queues_empty(ssk)) {
-			min_stale_count = min_t(int, min_stale_count, subflow->stale_count);
+			min_stale_count = min_t(int, min_stale_count,
+						subflow->stale_count);
 			continue;
 		}
 
 		if (subflow->backup || subflow->request_bkup) {
-			if (!backup)
-				backup = ssk;
+			if (!backup[avoid])
+				backup[avoid] = ssk;
 			continue;
 		}
 
-		if (!pick)
-			pick = ssk;
+		if (!pick[avoid])
+			pick[avoid] = ssk;
 	}
 
-	if (pick)
-		return pick;
+	/* Prefer non-avoided non-backup subflows. */
+	if (pick[0])
+		return pick[0];
+	if (pick[1])
+		return pick[1];
 
-	/* use backup only if there are no progresses anywhere */
-	return min_stale_count > 1 ? backup : NULL;
+	/* Use backup only if there are no progresses anywhere. */
+	if (min_stale_count > 1) {
+		if (backup[0])
+			return backup[0];
+		if (backup[1])
+			return backup[1];
+	}
+
+	return NULL;
 }
 
 bool __mptcp_retransmit_pending_data(struct sock *sk)
