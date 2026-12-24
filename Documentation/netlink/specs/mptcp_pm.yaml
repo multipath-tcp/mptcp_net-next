@@ -366,7 +366,9 @@ operations:
             - token
     -
       name: remove
-      doc: Announce removal
+      doc: >-
+        Release a local address and its ID. The removal is only announced if
+        this address has been announced, or is used by a subflow.
       attribute-set: attr
       dont-validate: [strict]
       flags: [uns-admin-perm]
@@ -389,7 +391,7 @@ operations:
             - addr-remote
     -
       name: subflow-destroy
-      doc: Destroy subflow
+      doc: Destroy subflow. Its local address and ID are kept until a remove.
       attribute-set: attr
       dont-validate: [strict]
       flags: [uns-admin-perm]
