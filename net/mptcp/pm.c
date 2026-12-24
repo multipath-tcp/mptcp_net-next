@@ -1057,11 +1057,12 @@ int mptcp_pm_get_local_id(struct mptcp_sock *msk, struct sock_common *skc)
 		return -1;
 
 	/* The 0 ID mapping is defined by the first subflow, copied into the msk
-	 * addr
+	 * addr. With the userspace PM, it is in the list of local addresses.
 	 */
 	mptcp_local_address((struct sock_common *)msk, &msk_local);
 	mptcp_local_address((struct sock_common *)skc, &skc_local.addr);
-	if (mptcp_addresses_equal(&msk_local, &skc_local.addr, false))
+	if (mptcp_addresses_equal(&msk_local, &skc_local.addr, false) &&
+	    !mptcp_pm_is_userspace(msk))
 		return 0;
 
 	skc_local.addr.id = 0;
