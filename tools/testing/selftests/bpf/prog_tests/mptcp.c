@@ -3,6 +3,7 @@
 /* Copyright (c) 2022, SUSE. */
 
 #include <linux/const.h>
+#include <arpa/inet.h>
 #include <netinet/in.h>
 #include <test_progs.h>
 #include <unistd.h>
@@ -18,6 +19,7 @@
 #include "mptcp_bpf_rr.skel.h"
 #include "mptcp_bpf_red.skel.h"
 #include "mptcp_bpf_burst.skel.h"
+#include "mptcp_bpf_avoid.skel.h"
 
 #define NS_TEST "mptcp_ns"
 #define ADDR_1	"10.0.1.1"
@@ -648,20 +650,37 @@ fail:
 	return -1;
 }
 
-static int ss_search(char *src, char *dst, char *port, char *keyword)
+static bool has_bytes_sent_on_path(const struct mptcp_test_stats *stats,
+				   const char *src, const char *dst)
 {
-	return SYS_NOFAIL("ip netns exec %s ss -enita src %s dst %s %s %d | grep -q '%s'",
-			  NS_TEST, src, dst, port, PORT_1, keyword);
-}
+	struct in_addr expected_src, expected_dst;
+	unsigned int i;
 
-static int has_bytes_sent(char *dst)
-{
-	return ss_search(ADDR_1, dst, "sport", "bytes_sent:");
+	if (inet_pton(AF_INET, src, &expected_src) != 1 ||
+	    inet_pton(AF_INET, dst, &expected_dst) != 1)
+		return false;
+
+	for (i = 0; i < stats->num_subflows; i++) {
+		const struct sockaddr_in *sin_local =
+			(const struct sockaddr_in *)&stats->subflows[i].local_addr;
+		const struct sockaddr_in *sin_remote =
+			(const struct sockaddr_in *)&stats->subflows[i].remote_addr;
+
+		if (sin_local->sin_family == AF_INET &&
+		    sin_remote->sin_family == AF_INET &&
+		    sin_local->sin_addr.s_addr == expected_src.s_addr &&
+		    sin_remote->sin_addr.s_addr == expected_dst.s_addr &&
+		    stats->subflows[i].bytes_sent > 0)
+			return true;
+	}
+
+	return false;
 }
 
 static void send_data_and_verify(char *sched, bool addr1, bool addr2)
 {
 	struct timespec start, end;
+	struct mptcp_test_stats stats = {};
 	int server_fd, client_fd;
 	unsigned int delta_ms;
 
@@ -676,8 +695,9 @@ static void send_data_and_verify(char *sched, bool addr1, bool addr2)
 	if (clock_gettime(CLOCK_MONOTONIC, &start) < 0)
 		goto fail;
 
-	if (!ASSERT_OK(send_recv_data(server_fd, client_fd, total_bytes),
-		       "send_recv_data"))
+	if (!ASSERT_OK(send_recv_data_with_mptcp_stats(server_fd, client_fd,
+						       total_bytes, &stats),
+		       "send_recv_data_with_mptcp_stats"))
 		goto fail;
 
 	if (clock_gettime(CLOCK_MONOTONIC, &end) < 0)
@@ -686,14 +706,30 @@ static void send_data_and_verify(char *sched, bool addr1, bool addr2)
 	delta_ms = (end.tv_sec - start.tv_sec) * 1000 + (end.tv_nsec - start.tv_nsec) / 1000000;
 	printf("%s: %u ms\n", sched, delta_ms);
 
+	if (!ASSERT_GE(stats.num_subflows, 2, "two subflows established")) {
+		close(client_fd);
+		goto fail;
+	}
+
+	if (!ASSERT_LE(stats.num_subflows, MAX_MPTCP_TEST_SUBFLOWS,
+		       "subflow count within stats capacity")) {
+		close(client_fd);
+		goto fail;
+	}
+
 	if (addr1)
-		CHECK(has_bytes_sent(ADDR_1), sched, "should have bytes_sent on addr1\n");
+		CHECK(!has_bytes_sent_on_path(&stats, ADDR_1, ADDR_1), sched,
+		      "should have bytes_sent on addr1\n");
 	else
-		CHECK(!has_bytes_sent(ADDR_1), sched, "shouldn't have bytes_sent on addr1\n");
+		CHECK(has_bytes_sent_on_path(&stats, ADDR_1, ADDR_1), sched,
+		      "shouldn't have bytes_sent on addr1\n");
+
 	if (addr2)
-		CHECK(has_bytes_sent(ADDR_2), sched, "should have bytes_sent on addr2\n");
+		CHECK(!has_bytes_sent_on_path(&stats, ADDR_1, ADDR_2), sched,
+		      "should have bytes_sent on addr2\n");
 	else
-		CHECK(!has_bytes_sent(ADDR_2), sched, "shouldn't have bytes_sent on addr2\n");
+		CHECK(has_bytes_sent_on_path(&stats, ADDR_1, ADDR_2), sched,
+		      "shouldn't have bytes_sent on addr2\n");
 
 	close(client_fd);
 fail:
@@ -820,6 +856,18 @@ skel_destroy:
 	mptcp_bpf_burst__destroy(skel);
 }
 
+static void test_avoid(void)
+{
+	struct mptcp_bpf_avoid *skel;
+
+	skel = mptcp_bpf_avoid__open_and_load();
+	if (!ASSERT_OK_PTR(skel, "open_and_load: avoid"))
+		return;
+
+	test_bpf_sched(skel->maps.avoid, "avoid", WITH_DATA, WITHOUT_DATA);
+	mptcp_bpf_avoid__destroy(skel);
+}
+
 void test_mptcp(void)
 {
 	if (test__start_subtest("base"))
@@ -842,4 +890,6 @@ void test_mptcp(void)
 		test_red();
 	if (test__start_subtest("burst"))
 		test_burst();
+	if (test__start_subtest("avoid"))
+		test_avoid();
 }
