@@ -534,6 +534,7 @@ fill_local_laminar_endp(struct mptcp_sock *msk, struct mptcp_addr_info *remote,
 	struct mptcp_subflow_context *subflow;
 	struct sock *sk = (struct sock *)msk;
 	struct mptcp_pm_addr_entry *entry;
+	struct mptcp_addr_info mpc_addr;
 	struct mptcp_pm_local *local;
 	int found = 0;
 
@@ -552,6 +553,9 @@ fill_local_laminar_endp(struct mptcp_sock *msk, struct mptcp_addr_info *remote,
 		__set_bit(subflow_get_local_id(subflow), unavail_id);
 	}
 
+	mptcp_local_address((struct sock_common *)msk, &mpc_addr);
+	mpc_addr.port = 0; /* entries for ID0 don't have a specific port */
+
 	rcu_read_lock();
 	list_for_each_entry_rcu(entry, &pernet->endp_list, list) {
 		if (!(entry->flags & MPTCP_PM_ADDR_FLAG_LAMINAR))
@@ -559,6 +563,13 @@ fill_local_laminar_endp(struct mptcp_sock *msk, struct mptcp_addr_info *remote,
 
 		if (!mptcp_pm_addr_families_match(sk, &entry->addr, remote))
 			continue;
+
+		/* might not be set yet: new endp, or initial subflow closed */
+		if (test_bit(entry->addr.id, msk->pm.id_avail_bitmap) &&
+		    !test_bit(entry->addr.id, unavail_id) &&
+		    mptcp_addresses_equal(&entry->addr, &mpc_addr,
+					  entry->addr.port))
+			msk->mpc_endpoint_id = entry->addr.id;
 
 		if (test_bit(mptcp_endp_get_local_id(msk, &entry->addr),
 			     unavail_id))
@@ -574,6 +585,10 @@ fill_local_laminar_endp(struct mptcp_sock *msk, struct mptcp_addr_info *remote,
 					 msk->pm.id_avail_bitmap) &&
 		    local->addr.id != msk->mpc_endpoint_id)
 			msk->pm.local_addr_used++;
+
+		/* Special case for ID0: set the correct ID */
+		if (local->addr.id == msk->mpc_endpoint_id)
+			local->addr.id = 0;
 
 		msk->pm.extra_subflows++;
 		found = 1;
