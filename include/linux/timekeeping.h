@@ -316,13 +316,16 @@ struct system_time_snapshot {
  *		timekeeping code to verify comparability of two cycle values.
  *		The default ID, CSID_GENERIC, does not identify a specific
  *		clocksource.
- * @use_nsecs:	@cycles is in nanoseconds.
+ * @use_nsecs:	@cycles is in nanoseconds. This field should only be set by
+ *		drivers.
  */
 struct system_counterval_t {
 	u64			cycles;
 	enum clocksource_ids	cs_id;
 	bool			use_nsecs;
 };
+
+void ktime_get_system_counterval(struct system_counterval_t *counterval);
 
 /**
  * struct system_device_crosststamp - system/device cross-timestamp

@@ -1128,6 +1128,23 @@ ktime_t ktime_get_raw(void)
 EXPORT_SYMBOL_GPL(ktime_get_raw);
 
 /**
+ * ktime_get_system_counterval - Read the current system clocksource counter
+ * @counterval:	Pointer to struct receiving the cycle count and clocksource ID
+ *
+ * Reads the active timekeeper clocksource counter and records its clocksource
+ * ID. @counterval->use_nsecs is not initialized by this helper and should only
+ * be set by drivers.
+ */
+void ktime_get_system_counterval(struct system_counterval_t *counterval)
+{
+	struct clocksource *clock = READ_ONCE(tk_core.timekeeper.tkr_mono.clock);
+
+	counterval->cycles = clock->read(clock);
+	counterval->cs_id = clock->id;
+}
+EXPORT_SYMBOL_GPL(ktime_get_system_counterval);
+
+/**
  * ktime_get_ts64 - get the monotonic clock in timespec64 format
  * @ts:		pointer to timespec variable
  *
