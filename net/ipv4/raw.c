@@ -306,6 +306,7 @@ static int raw_rcv_skb(struct sock *sk, struct sk_buff *skb)
 
 	/* Charge it to the socket. */
 
+	swtstamp_resolve(skb, sk);
 	ipv4_pktinfo_prepare(sk, skb, true);
 	reason = sock_queue_rcv_skb_reason(sk, skb);
 	if (reason) {

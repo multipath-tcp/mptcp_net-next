@@ -2234,6 +2234,7 @@ lookup:
 		if (!drop_reason) {
 			th = (const struct tcphdr *)skb->data;
 			iph = ip_hdr(skb);
+			swtstamp_resolve(skb, sk);
 			tcp_v4_fill_cb(skb, iph, th);
 			nsk = tcp_check_req(sk, skb, req, false, &req_stolen,
 					    &drop_reason);
@@ -2301,6 +2302,7 @@ process:
 
 	th = (const struct tcphdr *)skb->data;
 	iph = ip_hdr(skb);
+	swtstamp_resolve(skb, sk);
 	tcp_v4_fill_cb(skb, iph, th);
 	TCP_SKB_CB(skb)->tcp_tw_isn = isn;
 

@@ -361,6 +361,7 @@ static inline int rawv6_rcv_skb(struct sock *sk, struct sk_buff *skb)
 {
 	enum skb_drop_reason reason;
 
+	swtstamp_resolve(skb, sk);
 	if ((raw6_sk(sk)->checksum || rcu_access_pointer(sk->sk_filter)) &&
 	    skb_checksum_complete(skb)) {
 		sk_drops_inc(sk);
