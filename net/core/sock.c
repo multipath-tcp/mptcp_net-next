@@ -477,13 +477,29 @@ static bool sock_needs_netstamp(const struct sock *sk)
 	}
 }
 
+static bool sock_wants_netstamp(const struct sock *sk)
+{
+	return sock_needs_netstamp(sk) &&
+	       (sk->sk_flags & SK_FLAGS_TIMESTAMP);
+}
+
+static void sock_update_netstamp(const struct sock *sk, bool had)
+{
+	bool wants = sock_wants_netstamp(sk);
+
+	if (wants && !had)
+		net_enable_timestamp();
+	else if (had && !wants)
+		net_disable_timestamp();
+}
+
 static void sock_disable_timestamp(struct sock *sk, unsigned long flags)
 {
 	if (sk->sk_flags & flags) {
+		bool had = sock_wants_netstamp(sk);
+
 		sk->sk_flags &= ~flags;
-		if (sock_needs_netstamp(sk) &&
-		    !(sk->sk_flags & SK_FLAGS_TIMESTAMP))
-			net_disable_timestamp();
+		sock_update_netstamp(sk, had);
 	}
 }
 
@@ -868,6 +884,7 @@ static int sock_timestamping_bind_phc(struct sock *sk, int phc_index)
 int sock_set_timestamping(struct sock *sk, int optname,
 			  struct so_timestamping timestamping)
 {
+	bool netstamp_old = sock_wants_netstamp(sk);
 	int val = timestamping.flags;
 	int ret;
 
@@ -907,12 +924,10 @@ int sock_set_timestamping(struct sock *sk, int optname,
 	sock_valbool_flag(sk, SOCK_TSTAMP_NEW, optname == SO_TIMESTAMPING_NEW);
 	sock_valbool_flag(sk, SOCK_TIMESTAMPING_ANY, !!(val & TSFLAGS_ANY));
 
-	if (val & SOF_TIMESTAMPING_RX_SOFTWARE)
-		sock_enable_timestamp(sk,
-				      SOCK_TIMESTAMPING_RX_SOFTWARE);
-	else
-		sock_disable_timestamp(sk,
-				       (1UL << SOCK_TIMESTAMPING_RX_SOFTWARE));
+	sock_valbool_flag(sk, SOCK_TIMESTAMPING_RX_SOFTWARE,
+			  val & SOF_TIMESTAMPING_RX_SOFTWARE);
+	sock_update_netstamp(sk, netstamp_old);
+
 	return 0;
 }
 
@@ -2577,7 +2592,7 @@ struct sock *sk_clone(const struct sock *sk, const gfp_t priority,
 
 	RCU_INIT_POINTER(newsk->sk_reuseport_cb, NULL);
 
-	if (sock_needs_netstamp(sk) && newsk->sk_flags & SK_FLAGS_TIMESTAMP)
+	if (sock_wants_netstamp(newsk))
 		net_enable_timestamp();
 
 	rcu_read_lock();
@@ -4051,17 +4066,10 @@ EXPORT_SYMBOL(sock_gettstamp);
 void sock_enable_timestamp(struct sock *sk, enum sock_flags flag)
 {
 	if (!sock_flag(sk, flag)) {
-		unsigned long previous_flags = sk->sk_flags;
+		bool had = sock_wants_netstamp(sk);
 
 		sock_set_flag(sk, flag);
-		/*
-		 * we just set one of the two flags which require net
-		 * time stamping, but time stamping might have been on
-		 * already because of the other one
-		 */
-		if (sock_needs_netstamp(sk) &&
-		    !(previous_flags & SK_FLAGS_TIMESTAMP))
-			net_enable_timestamp();
+		sock_update_netstamp(sk, had);
 	}
 }
 
