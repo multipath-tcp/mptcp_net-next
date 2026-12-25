@@ -6200,7 +6200,7 @@ void __skb_tstamp_tx(struct sk_buff *orig_skb,
 	} else {
 		skb = skb_clone(orig_skb, GFP_ATOMIC);
 
-		if (skb_orphan_frags_rx(skb, GFP_ATOMIC)) {
+		if (skb && skb_orphan_frags_rx(skb, GFP_ATOMIC)) {
 			kfree_skb(skb);
 			return;
 		}
