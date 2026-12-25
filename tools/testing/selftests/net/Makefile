@@ -206,6 +206,7 @@ TEST_GEN_PROGS := \
 	sk_so_peek_off \
 	so_incoming_cpu \
 	so_reserve_mem \
+	so_timestamping_bind_clockid \
 	tap \
 	tcp_port_share \
 	tcp_zerocopy_receive \

@@ -45,6 +45,7 @@ so_incoming_cpu
 so_netns_cookie
 so_reserve_mem
 so_rcv_listener
+so_timestamping_bind_clockid
 stress_reuseport_listen
 tap
 tcp_fastopen_backup_key
