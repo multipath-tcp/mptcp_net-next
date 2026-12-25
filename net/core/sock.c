@@ -912,6 +912,8 @@ static int sock_timestamping_bind_phc(struct sock *sk, int phc_index)
 static bool sock_bind_clockid_capable(const struct sock *sk)
 {
 	switch (sk->sk_family) {
+	case AF_PACKET:
+		return true;
 	case AF_INET:
 	case AF_INET6:
 		/* Only protocols that resolve the bound clock on receive. */

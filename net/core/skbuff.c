@@ -6160,6 +6160,25 @@ static void skb_tstamp_tx_report_bpf_timestamping(struct sk_buff *skb,
 	bpf_skops_tx_timestamping(sk, skb, op);
 }
 
+/*
+ * Orphaning a zerocopy PF_PACKET frame completes the TX_RING entry, which
+ * reads its software timestamp from @orig_skb.
+ */
+static struct sk_buff *skb_clone_stamped(struct sk_buff *orig_skb, ktime_t kt)
+{
+	ktime_t tstamp = orig_skb->tstamp;
+	u8 type = orig_skb->tstamp_type;
+	struct sk_buff *skb;
+
+	orig_skb->tstamp = kt;
+	orig_skb->tstamp_type = SKB_CLOCK_REALTIME;
+	skb = skb_clone(orig_skb, GFP_ATOMIC);
+	orig_skb->tstamp = tstamp;
+	orig_skb->tstamp_type = type;
+
+	return skb;
+}
+
 void __skb_tstamp_tx(struct sk_buff *orig_skb,
 		     const struct sk_buff *ack_skb,
 		     struct skb_shared_hwtstamps *hwtstamps,
@@ -6205,7 +6224,10 @@ void __skb_tstamp_tx(struct sk_buff *orig_skb,
 #endif
 			skb = alloc_skb(0, GFP_ATOMIC);
 	} else {
-		skb = skb_clone(orig_skb, GFP_ATOMIC);
+		if (bound && tstype == SCM_TSTAMP_SND && skb_zcopy(orig_skb))
+			skb = skb_clone_stamped(orig_skb, bound_kt);
+		else
+			skb = skb_clone(orig_skb, GFP_ATOMIC);
 
 		if (skb && skb_orphan_frags_rx(skb, GFP_ATOMIC)) {
 			kfree_skb(skb);

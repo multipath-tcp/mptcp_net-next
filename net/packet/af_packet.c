@@ -204,7 +204,7 @@ static bool prb_retire_current_block(struct tpacket_kbdq_core *,
 		struct packet_sock *, unsigned int status);
 static int prb_queue_frozen(struct tpacket_kbdq_core *);
 static void prb_open_block(struct tpacket_kbdq_core *,
-		struct tpacket_block_desc *);
+		struct tpacket_block_desc *, struct packet_sock *);
 static enum hrtimer_restart prb_retire_rx_blk_timer_expired(struct hrtimer *);
 static void prb_fill_rxhash(struct tpacket_kbdq_core *, struct tpacket3_hdr *);
 static void prb_clear_rxhash(struct tpacket_kbdq_core *,
@@ -473,6 +473,32 @@ static __u32 tpacket_get_timestamp(struct sk_buff *skb, struct timespec64 *ts,
 	return 0;
 }
 
+/* A socket bound to a clock only gets software timestamps from that clock. */
+static __u32 tpacket_get_bound_timestamp(struct sk_buff *skb, struct sock *sk,
+					 struct timespec64 *ts,
+					 unsigned int flags)
+{
+	__u32 ts_status;
+	ktime_t kt;
+
+	ts_status = tpacket_get_timestamp(skb, ts,
+					  flags & ~SOF_TIMESTAMPING_SOFTWARE);
+	if (ts_status)
+		return ts_status;
+
+	if (swtstamp_skb_time(skb, sk, &kt)) {
+		*ts = ktime_to_timespec64(kt);
+		return TP_STATUS_TS_SOFTWARE;
+	}
+
+	if (swtstamp_fill_now(skb, sk, &kt))
+		*ts = ktime_to_timespec64(kt);
+	else
+		*ts = (struct timespec64){};
+
+	return 0;
+}
+
 static __u32 __packet_set_timestamp(struct packet_sock *po, void *frame,
 				    struct sk_buff *skb)
 {
@@ -674,7 +700,7 @@ static void init_prb_bdqc(struct packet_sock *po,
 		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
 	hrtimer_start(&p1->retire_blk_timer, p1->interval_ktime,
 		      HRTIMER_MODE_REL_SOFT);
-	prb_open_block(p1, pbd);
+	prb_open_block(p1, pbd, po);
 }
 
 /*
@@ -752,7 +778,7 @@ static enum hrtimer_restart prb_retire_rx_blk_timer_expired(struct hrtimer *t)
 			 * opening a block thaws the queue,restarts timer
 			 * Thawing/timer-refresh is a side effect.
 			 */
-			prb_open_block(pkc, pbd);
+			prb_open_block(pkc, pbd, po);
 		}
 	}
 
@@ -796,6 +822,24 @@ static void prb_flush_block(struct tpacket_kbdq_core *pkc1,
 #endif
 }
 
+/* A socket bound to a clock timestamps its blocks in that clock. */
+static void packet_get_swtime(const struct packet_sock *po,
+			      struct timespec64 *ts)
+{
+	const struct sock *sk = &po->sk;
+	ktime_t kt;
+
+	if (!(READ_ONCE(sk->sk_tsflags) & SOF_TIMESTAMPING_BIND_CLOCKID)) {
+		ktime_get_real_ts64(ts);
+		return;
+	}
+
+	if (swtstamp_clock_now(READ_ONCE(sk->sk_swtstamp_clockid), &kt))
+		*ts = ktime_to_timespec64(kt);
+	else
+		*ts = (struct timespec64){};
+}
+
 /*
  * Side effect:
  *
@@ -832,7 +876,8 @@ static void prb_close_block(struct tpacket_kbdq_core *pkc1,
 		 * blocks. See prb_retire_rx_blk_timer_expired().
 		 */
 		struct timespec64 ts;
-		ktime_get_real_ts64(&ts);
+
+		packet_get_swtime(po, &ts);
 		h1->ts_last_pkt.ts_sec = ts.tv_sec;
 		h1->ts_last_pkt.ts_nsec	= ts.tv_nsec;
 	}
@@ -867,7 +912,7 @@ static void prb_thaw_queue(struct tpacket_kbdq_core *pkc)
  * called may cause hrtimer to be removed and enqueued repeatedly.
  */
 static void prb_open_block(struct tpacket_kbdq_core *pkc1,
-	struct tpacket_block_desc *pbd1)
+	struct tpacket_block_desc *pbd1, struct packet_sock *po)
 {
 	struct timespec64 ts;
 	struct tpacket_hdr_v1 *h1 = &pbd1->hdr.bh1;
@@ -882,7 +927,7 @@ static void prb_open_block(struct tpacket_kbdq_core *pkc1,
 	BLOCK_NUM_PKTS(pbd1) = 0;
 	BLOCK_LEN(pbd1) = BLK_PLUS_PRIV(pkc1->blk_sizeof_priv);
 
-	ktime_get_real_ts64(&ts);
+	packet_get_swtime(po, &ts);
 
 	h1->ts_first_pkt.ts_sec = ts.tv_sec;
 	h1->ts_first_pkt.ts_nsec = ts.tv_nsec;
@@ -961,7 +1006,7 @@ static void *prb_dispatch_next_block(struct tpacket_kbdq_core *pkc,
 	 * open this block and return the offset where the first packet
 	 * needs to get stored.
 	 */
-	prb_open_block(pkc, pbd);
+	prb_open_block(pkc, pbd, po);
 	return (void *)pkc->nxt_offset;
 }
 
@@ -1100,7 +1145,7 @@ static void *__packet_lookup_frame_in_block(struct packet_sock *po,
 			 * opening a block also thaws the queue.
 			 * Thawing is a side effect.
 			 */
-			prb_open_block(pkc, pbd);
+			prb_open_block(pkc, pbd, po);
 		}
 	}
 
@@ -1938,6 +1983,8 @@ static int packet_rcv_spkt(struct sk_buff *skb, struct net_device *dev,
 	/* drop conntrack reference */
 	nf_reset_ct(skb);
 
+	swtstamp_resolve(skb, sk);
+
 	spkt = &PACKET_SKB_CB(skb)->sa.pkt;
 
 	if (dev_has_header(dev))
@@ -2251,6 +2298,8 @@ static int packet_rcv(struct sk_buff *skb, struct net_device *dev,
 	/* drop conntrack reference */
 	nf_reset_ct(skb);
 
+	swtstamp_resolve(skb, sk);
+
 	spin_lock(&sk->sk_receive_queue.lock);
 	po->stats.stats1.tp_packets++;
 	sock_skb_set_dropcount(sk, skb);
@@ -2295,6 +2344,7 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 	__u32 ts_status;
 	unsigned int slot_id = 0;
 	int vnet_hdr_sz = 0;
+	bool bind_clockid;
 
 	/* struct tpacket{2,3}_hdr is aligned to a multiple of TPACKET_ALIGNMENT.
 	 * We may add members to them until current aligned size without forcing
@@ -2308,6 +2358,7 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 
 	sk = pt->af_packet_priv;
 	po = pkt_sk(sk);
+	bind_clockid = READ_ONCE(sk->sk_tsflags) & SOF_TIMESTAMPING_BIND_CLOCKID;
 
 	if (!net_eq(dev_net(dev), sock_net(sk)))
 		goto drop;
@@ -2365,7 +2416,7 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 		if (macoff + snaplen > po->rx_ring.frame_size) {
 			if (READ_ONCE(po->copy_thresh) &&
 			    atomic_read(&sk->sk_rmem_alloc) < sk->sk_rcvbuf) {
-				if (skb_shared(skb)) {
+				if (skb_shared(skb) || bind_clockid) {
 					copy_skb = skb_clone(skb, GFP_ATOMIC);
 				} else {
 					copy_skb = skb_get(skb);
@@ -2375,6 +2426,8 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 					memset(&PACKET_SKB_CB(copy_skb)->sa.ll, 0,
 					       sizeof(PACKET_SKB_CB(copy_skb)->sa.ll));
 					skb_set_owner_r(copy_skb, sk);
+					if (bind_clockid)
+						_swtstamp_resolve(copy_skb, sk);
 				}
 			}
 			snaplen = po->rx_ring.frame_size - macoff;
@@ -2443,11 +2496,16 @@ static int tpacket_rcv(struct sk_buff *skb, struct net_device *dev,
 	/* Always timestamp; prefer an existing software timestamp taken
 	 * closer to the time of capture.
 	 */
-	ts_status = tpacket_get_timestamp(skb, &ts,
-					  READ_ONCE(po->tp_tstamp) |
-					  SOF_TIMESTAMPING_SOFTWARE);
-	if (!ts_status)
-		ktime_get_real_ts64(&ts);
+	if (bind_clockid) {
+		ts_status = tpacket_get_bound_timestamp(skb, sk, &ts,
+							READ_ONCE(po->tp_tstamp));
+	} else {
+		ts_status = tpacket_get_timestamp(skb, &ts,
+						  READ_ONCE(po->tp_tstamp) |
+						  SOF_TIMESTAMPING_SOFTWARE);
+		if (!ts_status)
+			ktime_get_real_ts64(&ts);
+	}
 
 	status |= ts_status;
 
