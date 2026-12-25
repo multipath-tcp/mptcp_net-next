@@ -1052,6 +1052,19 @@ RX_RING, if neither is set (i.e. PACKET_TIMESTAMP is not set), then a
 software fallback was invoked *within* PF_PACKET's processing code (less
 precise).
 
+If the socket is bound to a clock with SOF_TIMESTAMPING_BIND_CLOCKID (see
+Documentation/networking/timestamping.rst), the RX_RING timestamps are in
+that clock. If receive timestamps are requested (SOF_TIMESTAMPING_RX_SOFTWARE
+or SO_TIMESTAMP[NS]), they are converted from the time the packet entered the
+kernel; otherwise the software fallback reads the bound clock. A packet whose
+timestamp cannot be converted has zero in tp_sec and tp_{n,u}sec and no
+TP_STATUS_TS_* bit. TPACKET_V3 block timestamps use the
+clock bound when the block is opened, so set the option before the ring is
+created. A TX_RING frame gets a software timestamp in the bound clock if the
+driver calls skb_tx_timestamp(), SOF_TIMESTAMPING_TX_SOFTWARE is set without
+SOF_TIMESTAMPING_OPT_TSONLY and PACKET_TIMESTAMP includes
+SOF_TIMESTAMPING_SOFTWARE.
+
 Getting timestamps for the TX_RING works as follows: i) fill the ring frames,
 ii) call sendto() e.g. in blocking mode, iii) wait for status of relevant
 frames to be updated resp. the frame handed over to the application, iv) walk

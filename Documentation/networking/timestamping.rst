@@ -306,6 +306,46 @@ SOF_TIMESTAMPING_OPT_RX_FILTER:
   dependent on other sockets. This flag isolates the socket for more
   deterministic behavior.
 
+SOF_TIMESTAMPING_BIND_CLOCKID:
+  Report the software timestamps of the socket in the clock selected by
+  the bind_clockid field instead of CLOCK_REALTIME. The clock is
+  CLOCK_REALTIME or one of CLOCK_AUX0 to CLOCK_AUX7. The flag requires
+  SOF_TIMESTAMPING_RX_SOFTWARE or SOF_TIMESTAMPING_TX_SOFTWARE and the
+  option has to be passed as a full struct so_timestamping_clockid::
+
+    struct so_timestamping_clockid tsc = {
+            .flags = SOF_TIMESTAMPING_RX_SOFTWARE |
+                     SOF_TIMESTAMPING_TX_SOFTWARE |
+                     SOF_TIMESTAMPING_SOFTWARE |
+                     SOF_TIMESTAMPING_BIND_CLOCKID,
+            .bind_clockid = CLOCK_AUX0,
+    };
+    err = setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPING, &tsc, sizeof(tsc));
+
+  The call fails with EINVAL if the clock is neither CLOCK_REALTIME nor
+  an AUX clock, with ENODEV if the AUX clock is not valid and with
+  EOPNOTSUPP if the current clocksource cannot be converted or the
+  socket is not a TCP, UDP, MPTCP or raw socket over AF_INET or
+  AF_INET6, or an AF_PACKET socket.
+
+  Receive timestamps are the clocksource counter captured when the
+  packet entered the kernel, converted into the bound clock when the
+  packet is queued to the socket. Transmit timestamps are read from the
+  bound clock when they are generated. A timestamp that was taken but
+  cannot be converted, for example because the clock became invalid or
+  the system clocksource changed in between, is not reported. Where the
+  stack fills in a missing timestamp of an unbound socket with the
+  current CLOCK_REALTIME (SO_TIMESTAMP[NS], SIOCGSTAMP[NS] and the
+  PF_PACKET RX_RING), a bound socket gets the current time of the bound
+  clock instead. The stack never falls back to another clock.
+
+  Like SOF_TIMESTAMPING_RX_SOFTWARE, SO_TIMESTAMP[NS] and SIOCGSTAMP[NS]
+  request receive timestamps of a bound socket in the bound clock. They
+  fail with ENODEV or EOPNOTSUPP under the same conditions as the bind.
+  getsockopt(SO_TIMESTAMPING) returns bind_clockid if the flag is set
+  and the buffer is large enough. Hardware timestamps are not
+  affected.
+
 New applications are encouraged to pass SOF_TIMESTAMPING_OPT_ID to
 disambiguate timestamps and SOF_TIMESTAMPING_OPT_TSONLY to operate
 regardless of the setting of sysctl net.core.tstamp_allow_data.
