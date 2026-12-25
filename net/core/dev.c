@@ -2505,6 +2505,247 @@ static inline void net_timestamp_set(struct sk_buff *skb)
 DEFINE_STATIC_KEY_FALSE(swtstamp_needed_key);
 EXPORT_SYMBOL(swtstamp_needed_key);
 
+/* One slot for CLOCK_REALTIME followed by one for each AUX clock. */
+#define SWTSTAMP_SLOTS		(MAX_AUX_CLOCKS + 1)
+#define SWTSTAMP_UPDATE_MS	125
+/* +1: a timer can fire up to a jiffy before its nominal delay. */
+#define SWTSTAMP_PERIOD		(msecs_to_jiffies(SWTSTAMP_UPDATE_MS) + 1)
+/* Consecutive runs without users before the key is disabled. */
+#define SWTSTAMP_IDLE_RUNS	2
+
+struct swtstamp_slot {
+	atomic_t			users;
+	spinlock_t			lock;	/* protects snap[] */
+	/* snap[0] is the newest, snap[1] the one before it. */
+	struct system_time_snapshot	snap[2];
+};
+
+static struct swtstamp_slot swtstamp_slots[SWTSTAMP_SLOTS] = {
+	[0 ... SWTSTAMP_SLOTS - 1] = {
+		.lock = __SPIN_LOCK_UNLOCKED(swtstamp_slots),
+	},
+};
+
+static DEFINE_MUTEX(swtstamp_lock);	/* key state, idle count and slot restarts */
+static unsigned int swtstamp_idle_runs;
+
+static void swtstamp_update(struct work_struct *work);
+static DECLARE_DELAYED_WORK(swtstamp_work, swtstamp_update);
+
+static struct swtstamp_slot *swtstamp_find_slot(clockid_t clockid)
+{
+	switch (clockid) {
+	case CLOCK_REALTIME:
+		return &swtstamp_slots[0];
+	case CLOCK_AUX ... CLOCK_AUX_LAST:
+		return &swtstamp_slots[1 + clockid - CLOCK_AUX];
+	default:
+		return NULL;
+	}
+}
+
+bool swtstamp_clockid_valid(clockid_t clockid)
+{
+	return swtstamp_find_slot(clockid);
+}
+EXPORT_SYMBOL_GPL(swtstamp_clockid_valid);
+
+static int swtstamp_snapshot(struct swtstamp_slot *slot, clockid_t clockid,
+			     bool restart)
+{
+	struct system_time_snapshot snap;
+	unsigned long flags;
+
+	ktime_get_snapshot_id(clockid, &snap);
+
+	spin_lock_irqsave(&slot->lock, flags);
+	if (snap.valid) {
+		slot->snap[1] = restart ? (struct system_time_snapshot){} :
+					  slot->snap[0];
+		slot->snap[0] = snap;
+	} else {
+		slot->snap[0].valid = false;
+		slot->snap[1].valid = false;
+	}
+	spin_unlock_irqrestore(&slot->lock, flags);
+
+	if (!snap.valid)
+		return -ENODEV;
+
+	return snap.cs_id == CSID_GENERIC ? -EOPNOTSUPP : 0;
+}
+
+bool swtstamp_get_clockid(clockid_t clockid)
+{
+	struct swtstamp_slot *slot = swtstamp_find_slot(clockid);
+
+	/* Lock free and softirq safe; only succeeds while another user exists. */
+	return slot && atomic_inc_not_zero(&slot->users);
+}
+EXPORT_SYMBOL_GPL(swtstamp_get_clockid);
+
+int swtstamp_add_clockid(clockid_t clockid)
+{
+	struct swtstamp_slot *slot = swtstamp_find_slot(clockid);
+	int err;
+
+	if (!slot)
+		return -EINVAL;
+
+	/* The key is on and the work is armed while the clock has users. */
+	if (atomic_inc_not_zero(&slot->users))
+		return 0;
+
+	mutex_lock(&swtstamp_lock);
+
+	if (!atomic_read(&slot->users)) {
+		err = swtstamp_snapshot(slot, clockid, true);
+		if (err) {
+			mutex_unlock(&swtstamp_lock);
+			return err;
+		}
+	}
+
+	/* Enable before the count is visible to the lock free path. */
+	if (!static_key_enabled(&swtstamp_needed_key.key))
+		static_branch_enable(&swtstamp_needed_key);
+	atomic_inc(&slot->users);
+	swtstamp_idle_runs = 0;
+	/* A no-op while pending, so the work runs at most once per period. */
+	schedule_delayed_work(&swtstamp_work, SWTSTAMP_PERIOD);
+
+	mutex_unlock(&swtstamp_lock);
+
+	return 0;
+}
+EXPORT_SYMBOL_GPL(swtstamp_add_clockid);
+
+void swtstamp_del_clockid(clockid_t clockid)
+{
+	struct swtstamp_slot *slot = swtstamp_find_slot(clockid);
+
+	/* The work notices the last user is gone; teardown never touches the key. */
+	WARN_ON_ONCE(!slot || atomic_dec_if_positive(&slot->users) < 0);
+}
+EXPORT_SYMBOL_GPL(swtstamp_del_clockid);
+
+static void swtstamp_update(struct work_struct *work)
+{
+	bool busy = false;
+	int i;
+
+	mutex_lock(&swtstamp_lock);
+
+	for (i = 0; i < SWTSTAMP_SLOTS; i++) {
+		struct swtstamp_slot *slot = &swtstamp_slots[i];
+
+		if (!atomic_read(&slot->users))
+			continue;
+
+		busy = true;
+		swtstamp_snapshot(slot, i ? CLOCK_AUX + i - 1 : CLOCK_REALTIME,
+				  false);
+	}
+
+	if (busy) {
+		swtstamp_idle_runs = 0;
+	} else if (++swtstamp_idle_runs >= SWTSTAMP_IDLE_RUNS) {
+		static_branch_disable(&swtstamp_needed_key);
+		swtstamp_idle_runs = 0;
+		mutex_unlock(&swtstamp_lock);
+		return;
+	}
+
+	mutex_unlock(&swtstamp_lock);
+
+	schedule_delayed_work(&swtstamp_work, SWTSTAMP_PERIOD);
+}
+
+static int swtstamp_get_time_fn(ktime_t *device_time,
+				struct system_counterval_t *system_counterval,
+				void *ctx)
+{
+	struct system_counterval_t *counterval = ctx;
+
+	*system_counterval = *counterval;
+
+	return 0;
+}
+
+/* Add back the counter bits above the ones stored in the skb. */
+static u64 swtstamp_cycles(u64 stamp)
+{
+	const u64 mask = GENMASK_ULL(SWTSTAMP_CYCLES_BITS - 1, 0);
+	struct system_counterval_t now;
+	u64 high;
+
+	ktime_get_system_counterval(&now);
+	high = now.cycles & ~mask;
+	/* The stamp is older than now, so smaller low bits mean they wrapped. */
+	if (high && (now.cycles & mask) < stamp)
+		high -= BIT_ULL(SWTSTAMP_CYCLES_BITS);
+
+	return high | stamp;
+}
+
+bool swtstamp_skb_time(const struct sk_buff *skb, struct sock *sk, ktime_t *kt)
+{
+	clockid_t clockid = READ_ONCE(sk->sk_swtstamp_clockid);
+	struct system_device_crosststamp xtstamp = {};
+	struct system_time_snapshot history[2];
+	struct system_counterval_t counterval;
+	struct swtstamp_slot *slot;
+	unsigned long flags;
+	int err, i;
+
+	slot = swtstamp_find_slot(clockid);
+	if (!sk_rx_clockid_bound(sk) || !slot || !skb->swtstamp.cs_id)
+		return false;
+
+	xtstamp.clock_id = clockid;
+	counterval.cycles = swtstamp_cycles(skb->swtstamp.cycles);
+	counterval.cs_id = skb->swtstamp.cs_id;
+	counterval.use_nsecs = false;
+
+	err = get_device_system_crosststamp(swtstamp_get_time_fn, &counterval,
+					    NULL, &xtstamp);
+	if (err == -EINVAL) {
+		/* The stamp is older than the current timekeeping interval. */
+		spin_lock_irqsave(&slot->lock, flags);
+		memcpy(history, slot->snap, sizeof(history));
+		spin_unlock_irqrestore(&slot->lock, flags);
+
+		for (i = 0; err == -EINVAL && i < ARRAY_SIZE(history); i++) {
+			if (!history[i].valid)
+				continue;
+			err = get_device_system_crosststamp(swtstamp_get_time_fn,
+							    &counterval,
+							    &history[i],
+							    &xtstamp);
+		}
+	}
+	if (err)
+		return false;
+
+	*kt = xtstamp.sys_systime;
+
+	return true;
+}
+EXPORT_SYMBOL_GPL(swtstamp_skb_time);
+
+void _swtstamp_resolve(struct sk_buff *skb, struct sock *sk)
+{
+	ktime_t kt;
+
+	skb->tstamp = swtstamp_skb_time(skb, sk, &kt) ? kt : 0;
+	/* Not a delivery time; the clock is sk->sk_swtstamp_clockid. */
+	skb->tstamp_type = SKB_CLOCK_REALTIME;
+	/* Nothing was taken for this socket, so a stamp may be filled in later. */
+	if (!sk_rx_clockid_bound(sk))
+		skb->swtstamp = (struct skb_swtstamp){};
+}
+EXPORT_SYMBOL_GPL(_swtstamp_resolve);
+
 bool is_skb_forwardable(const struct net_device *dev, const struct sk_buff *skb)
 {
 	return __is_skb_forwardable(dev, skb, true);

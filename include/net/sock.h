@@ -323,6 +323,8 @@ struct sk_filter;
   *			   set this to false.
   *	@sk_bind_phc: SO_TIMESTAMPING bind PHC index of PTP virtual clock
   *	              for timestamping
+  *	@sk_swtstamp_clockid: SO_TIMESTAMPING clock ID for bound software
+  *	                      timestamps
   *	@sk_tskey: counter to disambiguate concurrent tstamp requests
   *	@sk_tx_queue_mapping_jiffies: time in jiffies of last @sk_tx_queue_mapping refresh.
   *	@sk_zckey: counter to order MSG_ZEROCOPY notifications
@@ -471,6 +473,7 @@ struct sock {
 #if IS_ENABLED(CONFIG_INET_PSP)
 	struct psp_assoc __rcu	*psp_assoc;
 #endif
+	clockid_t		sk_swtstamp_clockid;
 	__cacheline_group_end(sock_read_rxtx);
 
 	__cacheline_group_begin(sock_write_rxtx);
@@ -1028,6 +1031,7 @@ enum sock_flags {
 	SOCK_RCVMARK, /* Receive SO_MARK  ancillary data with packet */
 	SOCK_RCVPRIORITY, /* Receive SO_PRIORITY ancillary data with packet */
 	SOCK_TIMESTAMPING_ANY, /* Copy of sk_tsflags & TSFLAGS_ANY */
+	SOCK_SWTSTAMP_RX, /* Socket holds a reference to sk_swtstamp_clockid */
 };
 
 #define SK_FLAGS_TIMESTAMP ((1UL << SOCK_TIMESTAMP) | (1UL << SOCK_TIMESTAMPING_RX_SOFTWARE))
@@ -1065,6 +1069,12 @@ static inline void sock_valbool_flag(struct sock *sk, enum sock_flags bit,
 static inline bool sock_flag(const struct sock *sk, enum sock_flags flag)
 {
 	return test_bit(flag, &sk->sk_flags);
+}
+
+/* Receive timestamps of @sk are converted into sk_swtstamp_clockid. */
+static inline bool sk_rx_clockid_bound(const struct sock *sk)
+{
+	return sock_flag(sk, SOCK_SWTSTAMP_RX);
 }
 
 #ifdef CONFIG_NET
@@ -3183,6 +3193,37 @@ int sock_bindtoindex(struct sock *sk, int ifindex, bool lock_sk);
 void sock_set_timestamp(struct sock *sk, int optname, bool valbool);
 int sock_set_timestamping(struct sock *sk, int optname,
 			  struct so_timestamping timestamping);
+
+bool swtstamp_clockid_valid(clockid_t clockid);
+int swtstamp_add_clockid(clockid_t clockid);
+bool swtstamp_get_clockid(clockid_t clockid);
+void swtstamp_del_clockid(clockid_t clockid);
+bool swtstamp_skb_time(const struct sk_buff *skb, struct sock *sk,
+		       ktime_t *kt);
+void _swtstamp_resolve(struct sk_buff *skb, struct sock *sk);
+
+static inline bool swtstamp_clock_now(clockid_t clockid, ktime_t *kt)
+{
+	if (clockid == CLOCK_REALTIME) {
+		*kt = ktime_get_real();
+		return true;
+	}
+
+	return ktime_get_aux(clockid, kt);
+}
+
+/*
+ * Stand-in from the bound clock when the stack synthesizes a missing
+ * CLOCK_REALTIME stamp, unless a captured counter failed to convert.
+ */
+static inline bool swtstamp_fill_now(const struct sk_buff *skb, struct sock *sk,
+				     ktime_t *kt)
+{
+	if (skb->swtstamp.cs_id && sk_rx_clockid_bound(sk))
+		return false;
+
+	return swtstamp_clock_now(READ_ONCE(sk->sk_swtstamp_clockid), kt);
+}
 
 #if defined(CONFIG_CGROUP_BPF)
 void bpf_skops_tx_timestamping(struct sock *sk, struct sk_buff *skb, int op);
