@@ -937,6 +937,12 @@ create_child:
 	if (child && *own_req) {
 		struct mptcp_subflow_context *ctx = mptcp_subflow_ctx(child);
 
+		/* ULP not cloned: the listener has just been closed */
+		if (unlikely(ctx == listener)) {
+			subflow_ulp_fallback(child, listener);
+			ctx = NULL;
+		}
+
 		tcp_rsk(req)->drop_req = false;
 
 		if (!subflow_child_get_net(child)) {
@@ -1681,6 +1687,14 @@ void mptcpv6_handle_mapped(struct sock *sk, bool mapped)
 	if (likely(icsk->icsk_af_ops == target))
 		return;
 
+	/* ULP not cloned: don't modify the context of the closed listener */
+	if (unlikely(subflow->tcp_sock != sk)) {
+		target = icsk->icsk_af_ops;
+		subflow_ulp_fallback(sk, subflow);
+		WRITE_ONCE(icsk->icsk_af_ops, target);
+		return;
+	}
+
 	subflow->icsk_af_ops = icsk->icsk_af_ops;
 	WRITE_ONCE(icsk->icsk_af_ops, target);
 }
@@ -1875,8 +1889,8 @@ static void mptcp_subflow_ops_undo_override(struct sock *ssk)
 #if IS_ENABLED(CONFIG_MPTCP_IPV6)
 	if (ssk->sk_prot == &tcpv6_prot_override)
 		ssk->sk_prot = &tcpv6_prot;
-	else
 #endif
+	if (ssk->sk_prot == &tcp_prot_override)
 		ssk->sk_prot = &tcp_prot;
 }
 
