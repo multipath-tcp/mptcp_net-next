@@ -601,6 +601,15 @@ struct xsk_tx_metadata_compl {
 	__u64 *tx_timestamp;
 };
 
+/* Added together must be <= 64 */
+#define SWTSTAMP_CYCLES_BITS 60
+#define SWTSTAMP_CSID_BITS 4
+
+struct skb_swtstamp {
+	u64 cycles	: SWTSTAMP_CYCLES_BITS;
+	u64 cs_id	: SWTSTAMP_CSID_BITS;
+};
+
 /* This data is invariant across clones and lives at
  * the end of the header data, ie. at skb->end.
  */
@@ -888,6 +897,7 @@ enum skb_tstamp_type {
  *	@network_header: Network layer header
  *	@mac_header: Link layer header
  *	@kcov_handle: KCOV remote handle for remote coverage collection
+ *	@swtstamp: clocksource counter and ID captured at RX, zero if not captured
  *	@tail: Tail pointer
  *	@end: End pointer
  *	@head: Head of buffer
@@ -1100,6 +1110,8 @@ struct sk_buff {
 
 	); /* end headers group */
 
+	/* Zeroed by skbuff_clear(), so it must stay before @tail. */
+	struct skb_swtstamp	swtstamp;
 	u16			alloc_cpu;
 
 	/* These elements must be at the end, see alloc_skb() for details.  */
@@ -4548,6 +4560,8 @@ static __always_inline void skb_clear_delivery_time(struct sk_buff *skb)
 
 static inline void skb_clear_tstamp(struct sk_buff *skb)
 {
+	skb->swtstamp = (struct skb_swtstamp){};
+
 	if (skb->tstamp_type)
 		return;
 

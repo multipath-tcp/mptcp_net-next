@@ -5471,6 +5471,23 @@ static inline ktime_t netdev_get_tstamp(struct net_device *dev,
 	return hwtstamps->hwtstamp;
 }
 
+DECLARE_STATIC_KEY_FALSE(swtstamp_needed_key);
+
+/* Capture the raw clocksource counter for later conversion by bound sockets. */
+static __always_inline void swtstamp_set(struct sk_buff *skb)
+{
+	static_assert(BIT(SWTSTAMP_CSID_BITS) >= CSID_MAX);
+
+	/* cs_id == CSID_GENERIC (0) denotes an uncaptured counter value. */
+	if (static_branch_unlikely(&swtstamp_needed_key) && !skb->swtstamp.cs_id) {
+		struct system_counterval_t counterval;
+
+		ktime_get_system_counterval(&counterval);
+		skb->swtstamp.cycles = counterval.cycles;
+		skb->swtstamp.cs_id = counterval.cs_id;
+	}
+}
+
 #ifndef CONFIG_PREEMPT_RT
 static inline void netdev_xmit_set_more(bool more)
 {

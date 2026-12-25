@@ -668,6 +668,7 @@ gro_result_t gro_receive_skb(struct gro_node *gro, struct sk_buff *skb)
 	__skb_mark_napi_id(skb, gro);
 	trace_napi_gro_receive_entry(skb);
 
+	swtstamp_set(skb);
 	skb_gro_reset_offset(skb, 0);
 
 	ret = gro_skb_finish(gro, skb, dev_gro_receive(gro, skb));
@@ -702,6 +703,7 @@ static void napi_reuse_skb(struct napi_struct *napi, struct sk_buff *skb)
 	shinfo->gso_type = 0;
 	shinfo->gso_size = 0;
 	shinfo->hwtstamps.hwtstamp = 0;
+	skb->swtstamp = (struct skb_swtstamp){};
 
 	if (unlikely(skb->slow_gro)) {
 		skb_orphan(skb);
@@ -807,6 +809,7 @@ gro_result_t napi_gro_frags(struct napi_struct *napi)
 
 	trace_napi_gro_frags_entry(skb);
 
+	swtstamp_set(skb);
 	ret = napi_frags_finish(napi, skb, dev_gro_receive(&napi->gro, skb));
 	trace_napi_gro_frags_exit(ret);
 
