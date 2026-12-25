@@ -477,10 +477,12 @@ static bool sock_needs_netstamp(const struct sock *sk)
 	}
 }
 
+/* Bound sockets replace skb->tstamp with a stamp in their own clock. */
 static bool sock_wants_netstamp(const struct sock *sk)
 {
 	return sock_needs_netstamp(sk) &&
-	       (sk->sk_flags & SK_FLAGS_TIMESTAMP);
+	       (sk->sk_flags & SK_FLAGS_TIMESTAMP) &&
+	       !(sk->sk_tsflags & SOF_TIMESTAMPING_BIND_CLOCKID);
 }
 
 static void sock_update_netstamp(const struct sock *sk, bool had)
@@ -816,32 +818,58 @@ void sock_set_sndtimeo(struct sock *sk, s64 secs)
 }
 EXPORT_SYMBOL(sock_set_sndtimeo);
 
-static void __sock_set_timestamps(struct sock *sk, bool val, bool new, bool ns)
+/*
+ * SO_TIMESTAMP[NS] and SIOCGSTAMP[NS] request receive timestamps, using
+ * the bound clock when SOF_TIMESTAMPING_BIND_CLOCKID is set.
+ */
+static int sock_swtstamp_rx_get(struct sock *sk)
 {
+	int err;
+
+	if (!(sk->sk_tsflags & SOF_TIMESTAMPING_BIND_CLOCKID) ||
+	    sock_flag(sk, SOCK_SWTSTAMP_RX))
+		return 0;
+
+	err = swtstamp_add_clockid(sk->sk_swtstamp_clockid);
+	if (!err)
+		sock_set_flag(sk, SOCK_SWTSTAMP_RX);
+
+	return err;
+}
+
+static int __sock_set_timestamps(struct sock *sk, bool val, bool new, bool ns)
+{
+	if (val) {
+		int err = sock_swtstamp_rx_get(sk);
+
+		if (err)
+			return err;
+	}
+
 	sock_valbool_flag(sk, SOCK_RCVTSTAMP, val);
 	sock_valbool_flag(sk, SOCK_RCVTSTAMPNS, val && ns);
-	if (val)  {
+	if (val) {
 		sock_valbool_flag(sk, SOCK_TSTAMP_NEW, new);
 		sock_enable_timestamp(sk, SOCK_TIMESTAMP);
 	}
+
+	return 0;
 }
 
-void sock_set_timestamp(struct sock *sk, int optname, bool valbool)
+int sock_set_timestamp(struct sock *sk, int optname, bool valbool)
 {
 	switch (optname) {
 	case SO_TIMESTAMP_OLD:
-		__sock_set_timestamps(sk, valbool, false, false);
-		break;
+		return __sock_set_timestamps(sk, valbool, false, false);
 	case SO_TIMESTAMP_NEW:
-		__sock_set_timestamps(sk, valbool, true, false);
-		break;
+		return __sock_set_timestamps(sk, valbool, true, false);
 	case SO_TIMESTAMPNS_OLD:
-		__sock_set_timestamps(sk, valbool, false, true);
-		break;
+		return __sock_set_timestamps(sk, valbool, false, true);
 	case SO_TIMESTAMPNS_NEW:
-		__sock_set_timestamps(sk, valbool, true, true);
-		break;
+		return __sock_set_timestamps(sk, valbool, true, true);
 	}
+
+	return 0;
 }
 
 static int sock_timestamping_bind_phc(struct sock *sk, int phc_index)
@@ -881,11 +909,23 @@ static int sock_timestamping_bind_phc(struct sock *sk, int phc_index)
 	return 0;
 }
 
-int sock_set_timestamping(struct sock *sk, int optname,
-			  struct so_timestamping timestamping)
+static bool sock_bind_clockid_capable(const struct sock *sk)
 {
+	switch (sk->sk_family) {
+	default:
+		return false;
+	}
+}
+
+int sock_set_timestamping(struct sock *sk, int optname,
+			  struct so_timestamping_clockid timestamping)
+{
+	clockid_t clockid_old = READ_ONCE(sk->sk_swtstamp_clockid);
+	clockid_t clockid = timestamping.bind_clockid;
 	bool netstamp_old = sock_wants_netstamp(sk);
+	bool rx_old = sk_rx_clockid_bound(sk);
 	int val = timestamping.flags;
+	bool rx_new, added = false;
 	int ret;
 
 	if (val & ~SOF_TIMESTAMPING_MASK)
@@ -894,6 +934,16 @@ int sock_set_timestamping(struct sock *sk, int optname,
 	if (val & SOF_TIMESTAMPING_OPT_ID_TCP &&
 	    !(val & SOF_TIMESTAMPING_OPT_ID))
 		return -EINVAL;
+
+	if (val & SOF_TIMESTAMPING_BIND_CLOCKID) {
+		if (!(val & (SOF_TIMESTAMPING_RX_SOFTWARE |
+			     SOF_TIMESTAMPING_TX_SOFTWARE)) ||
+		    !swtstamp_clockid_valid(clockid))
+			return -EINVAL;
+
+		if (!sock_bind_clockid_capable(sk))
+			return -EOPNOTSUPP;
+	}
 
 	if (val & SOF_TIMESTAMPING_OPT_ID &&
 	    !(sk->sk_tsflags & SOF_TIMESTAMPING_OPT_ID)) {
@@ -914,18 +964,38 @@ int sock_set_timestamping(struct sock *sk, int optname,
 	    !(val & SOF_TIMESTAMPING_OPT_TSONLY))
 		return -EINVAL;
 
-	if (val & SOF_TIMESTAMPING_BIND_PHC) {
-		ret = sock_timestamping_bind_phc(sk, timestamping.bind_phc);
+	rx_new = val & SOF_TIMESTAMPING_BIND_CLOCKID &&
+		 (val & SOF_TIMESTAMPING_RX_SOFTWARE ||
+		  sock_flag(sk, SOCK_TIMESTAMP));
+	if (rx_new && (!rx_old || clockid != clockid_old)) {
+		ret = swtstamp_add_clockid(clockid);
 		if (ret)
 			return ret;
+		added = true;
 	}
 
+	if (val & SOF_TIMESTAMPING_BIND_PHC) {
+		ret = sock_timestamping_bind_phc(sk, timestamping.bind_phc);
+		if (ret) {
+			if (added)
+				swtstamp_del_clockid(clockid);
+			return ret;
+		}
+	}
+
+	if (val & SOF_TIMESTAMPING_BIND_CLOCKID)
+		WRITE_ONCE(sk->sk_swtstamp_clockid, clockid);
 	WRITE_ONCE(sk->sk_tsflags, val);
+	sock_valbool_flag(sk, SOCK_SWTSTAMP_RX, rx_new);
 	sock_valbool_flag(sk, SOCK_TSTAMP_NEW, optname == SO_TIMESTAMPING_NEW);
 	sock_valbool_flag(sk, SOCK_TIMESTAMPING_ANY, !!(val & TSFLAGS_ANY));
 
+	if (rx_old && (!rx_new || clockid != clockid_old))
+		swtstamp_del_clockid(clockid_old);
+
 	sock_valbool_flag(sk, SOCK_TIMESTAMPING_RX_SOFTWARE,
-			  val & SOF_TIMESTAMPING_RX_SOFTWARE);
+			  val & SOF_TIMESTAMPING_RX_SOFTWARE &&
+			  !(val & SOF_TIMESTAMPING_BIND_CLOCKID));
 	sock_update_netstamp(sk, netstamp_old);
 
 	return 0;
@@ -1177,6 +1247,34 @@ static int sockopt_validate_clockid(__kernel_clockid_t value)
 	return -EINVAL;
 }
 
+int sockopt_parse_so_timestamping(unsigned int optlen, sockptr_t optval,
+				  struct so_timestamping_clockid *timestamping)
+{
+	size_t len;
+
+	memset(timestamping, 0, sizeof(*timestamping));
+
+	if (optlen < sizeof(timestamping->flags))
+		return -EINVAL;
+
+	/* Other lengths are treated as flags only for compatibility. */
+	if (optlen == sizeof(*timestamping))
+		len = sizeof(*timestamping);
+	else if (optlen == sizeof(struct so_timestamping))
+		len = sizeof(struct so_timestamping);
+	else
+		len = sizeof(timestamping->flags);
+
+	if (copy_from_sockptr(timestamping, optval, len))
+		return -EFAULT;
+
+	if (len < sizeof(*timestamping) &&
+	    timestamping->flags & SOF_TIMESTAMPING_BIND_CLOCKID)
+		return -EINVAL;
+
+	return 0;
+}
+
 /*
  *	This is meant for all protocols to use and covers goings on
  *	at the socket level. Everything here is generic.
@@ -1185,7 +1283,7 @@ static int sockopt_validate_clockid(__kernel_clockid_t value)
 int sk_setsockopt(struct sock *sk, int level, int optname,
 		  sockptr_t optval, unsigned int optlen)
 {
-	struct so_timestamping timestamping;
+	struct so_timestamping_clockid timestamping;
 	struct socket *sock = sk->sk_socket;
 	struct sock_txtime sk_txtime;
 	int val;
@@ -1420,21 +1518,15 @@ set_sndbuf:
 	case SO_TIMESTAMP_NEW:
 	case SO_TIMESTAMPNS_OLD:
 	case SO_TIMESTAMPNS_NEW:
-		sock_set_timestamp(sk, optname, valbool);
+		ret = sock_set_timestamp(sk, optname, valbool);
 		break;
 
 	case SO_TIMESTAMPING_NEW:
 	case SO_TIMESTAMPING_OLD:
-		if (optlen == sizeof(timestamping)) {
-			if (copy_from_sockptr(&timestamping, optval,
-					      sizeof(timestamping))) {
-				ret = -EFAULT;
-				break;
-			}
-		} else {
-			memset(&timestamping, 0, sizeof(timestamping));
-			timestamping.flags = val;
-		}
+		ret = sockopt_parse_so_timestamping(optlen, optval,
+						    &timestamping);
+		if (ret)
+			break;
 		ret = sock_set_timestamping(sk, optname, timestamping);
 		break;
 
@@ -1793,7 +1885,7 @@ int sk_getsockopt(struct sock *sk, int level, int optname,
 		struct __kernel_old_timeval tm;
 		struct  __kernel_sock_timeval stm;
 		struct sock_txtime txtime;
-		struct so_timestamping timestamping;
+		struct so_timestamping_clockid timestamping;
 	} v;
 
 	int lv = sizeof(int);
@@ -1898,7 +1990,7 @@ int sk_getsockopt(struct sock *sk, int level, int optname,
 
 	case SO_TIMESTAMPING_OLD:
 	case SO_TIMESTAMPING_NEW:
-		lv = sizeof(v.timestamping);
+		lv = sizeof(struct so_timestamping);
 		/* For the later-added case SO_TIMESTAMPING_NEW: Be strict about only
 		 * returning the flags when they were set through the same option.
 		 * Don't change the beviour for the old case SO_TIMESTAMPING_OLD.
@@ -1906,6 +1998,11 @@ int sk_getsockopt(struct sock *sk, int level, int optname,
 		if (optname == SO_TIMESTAMPING_OLD || sock_flag(sk, SOCK_TSTAMP_NEW)) {
 			v.timestamping.flags = READ_ONCE(sk->sk_tsflags);
 			v.timestamping.bind_phc = READ_ONCE(sk->sk_bind_phc);
+			if (v.timestamping.flags & SOF_TIMESTAMPING_BIND_CLOCKID) {
+				v.timestamping.bind_clockid =
+					READ_ONCE(sk->sk_swtstamp_clockid);
+				lv = sizeof(v.timestamping);
+			}
 		}
 		break;
 
@@ -2399,6 +2496,9 @@ static void __sk_destruct(struct rcu_head *head)
 
 	sock_disable_timestamp(sk, SK_FLAGS_TIMESTAMP);
 
+	if (sk_rx_clockid_bound(sk))
+		swtstamp_del_clockid(sk->sk_swtstamp_clockid);
+
 #ifdef CONFIG_BPF_SYSCALL
 	bpf_sk_storage_free(sk);
 #endif
@@ -2594,6 +2694,10 @@ struct sock *sk_clone(const struct sock *sk, const gfp_t priority,
 
 	if (sock_wants_netstamp(newsk))
 		net_enable_timestamp();
+
+	if (sk_rx_clockid_bound(newsk) &&
+	    !swtstamp_get_clockid(newsk->sk_swtstamp_clockid))
+		sock_reset_flag(newsk, SOCK_SWTSTAMP_RX);
 
 	rcu_read_lock();
 	filter = rcu_dereference(sk->sk_filter);
@@ -4022,20 +4126,31 @@ int sock_gettstamp(struct socket *sock, void __user *userstamp,
 {
 	struct sock *sk = sock->sk;
 	struct timespec64 ts;
+	int err = 0;
 
 	/* sk->sk_flags must only be changed under the socket lock,
 	 * because sock_set_flag() uses non atomic operations.
 	 */
 	if (!sock_flag(sk, SOCK_TIMESTAMP)) {
 		lock_sock(sk);
-		sock_enable_timestamp(sk, SOCK_TIMESTAMP);
+		err = sock_swtstamp_rx_get(sk);
+		if (!err)
+			sock_enable_timestamp(sk, SOCK_TIMESTAMP);
 		release_sock(sk);
+		if (err)
+			return err;
 	}
 	ts = ktime_to_timespec64(sock_read_timestamp(sk));
 	if (ts.tv_sec == -1)
 		return -ENOENT;
 	if (ts.tv_sec == 0) {
-		ktime_t kt = ktime_get_real();
+		ktime_t kt;
+
+		if (!(READ_ONCE(sk->sk_tsflags) & SOF_TIMESTAMPING_BIND_CLOCKID))
+			kt = ktime_get_real();
+		else if (!swtstamp_clock_now(READ_ONCE(sk->sk_swtstamp_clockid),
+					     &kt))
+			return -ENOENT;
 		sock_write_timestamp(sk, kt);
 		ts = ktime_to_timespec64(kt);
 	}

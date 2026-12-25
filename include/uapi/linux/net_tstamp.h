@@ -45,8 +45,9 @@ enum {
 	SOF_TIMESTAMPING_OPT_ID_TCP = (1 << 16),
 	SOF_TIMESTAMPING_OPT_RX_FILTER = (1 << 17),
 	SOF_TIMESTAMPING_TX_COMPLETION = (1 << 18),
+	SOF_TIMESTAMPING_BIND_CLOCKID = (1 << 19),
 
-	SOF_TIMESTAMPING_LAST = SOF_TIMESTAMPING_TX_COMPLETION,
+	SOF_TIMESTAMPING_LAST = SOF_TIMESTAMPING_BIND_CLOCKID,
 	SOF_TIMESTAMPING_MASK = (SOF_TIMESTAMPING_LAST - 1) |
 				 SOF_TIMESTAMPING_LAST
 };
@@ -72,6 +73,22 @@ enum {
 struct so_timestamping {
 	int flags;
 	int bind_phc;
+};
+
+/**
+ * struct so_timestamping_clockid - SO_TIMESTAMPING parameter with a clock ID
+ *
+ * @flags:		SO_TIMESTAMPING flags
+ * @bind_phc:		Index of PTP virtual clock bound to sock. This is
+ *			available if flag SOF_TIMESTAMPING_BIND_PHC is set.
+ * @bind_clockid:	Clock ID that software timestamps are reported in,
+ *			CLOCK_REALTIME or CLOCK_AUX0 to CLOCK_AUX7. This is
+ *			available if flag SOF_TIMESTAMPING_BIND_CLOCKID is set.
+ */
+struct so_timestamping_clockid {
+	int flags;
+	int bind_phc;
+	__kernel_clockid_t bind_clockid;
 };
 
 /**

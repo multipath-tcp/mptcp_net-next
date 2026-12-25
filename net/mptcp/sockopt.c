@@ -222,23 +222,14 @@ static int mptcp_setsockopt_sol_socket_timestamping(struct mptcp_sock *msk,
 						    sockptr_t optval,
 						    unsigned int optlen)
 {
+	struct so_timestamping_clockid timestamping;
 	struct mptcp_subflow_context *subflow;
 	struct sock *sk = (struct sock *)msk;
-	struct so_timestamping timestamping;
 	int ret;
 
-	if (optlen == sizeof(timestamping)) {
-		if (copy_from_sockptr(&timestamping, optval,
-				      sizeof(timestamping)))
-			return -EFAULT;
-	} else if (optlen == sizeof(int)) {
-		memset(&timestamping, 0, sizeof(timestamping));
-
-		if (copy_from_sockptr(&timestamping.flags, optval, sizeof(int)))
-			return -EFAULT;
-	} else {
-		return -EINVAL;
-	}
+	ret = sockopt_parse_so_timestamping(optlen, optval, &timestamping);
+	if (ret)
+		return ret;
 
 	ret = sock_setsockopt(sk->sk_socket, SOL_SOCKET, optname,
 			      KERNEL_SOCKPTR(&timestamping),

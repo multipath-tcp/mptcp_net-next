@@ -6165,8 +6165,9 @@ void __skb_tstamp_tx(struct sk_buff *orig_skb,
 		     struct skb_shared_hwtstamps *hwtstamps,
 		     struct sock *sk, int tstype)
 {
+	bool tsonly, bound, opt_stats = false;
+	ktime_t bound_kt = 0;
 	struct sk_buff *skb;
-	bool tsonly, opt_stats = false;
 	u32 tsflags;
 
 	if (!sk)
@@ -6186,6 +6187,11 @@ void __skb_tstamp_tx(struct sk_buff *orig_skb,
 
 	tsonly = tsflags & SOF_TIMESTAMPING_OPT_TSONLY;
 	if (!skb_may_tx_timestamp(sk, tsonly))
+		return;
+
+	bound = !hwtstamps && (tsflags & SOF_TIMESTAMPING_BIND_CLOCKID);
+	if (bound &&
+	    !swtstamp_clock_now(READ_ONCE(sk->sk_swtstamp_clockid), &bound_kt))
 		return;
 
 	if (tsonly) {
@@ -6215,10 +6221,14 @@ void __skb_tstamp_tx(struct sk_buff *orig_skb,
 		skb_shinfo(skb)->tskey = skb_shinfo(orig_skb)->tskey;
 	}
 
-	if (hwtstamps)
+	if (hwtstamps) {
 		*skb_hwtstamps(skb) = *hwtstamps;
-	else
+	} else if (bound) {
+		skb->tstamp = bound_kt;
+		skb->tstamp_type = SKB_CLOCK_REALTIME;
+	} else {
 		__net_timestamp(skb);
+	}
 
 	__skb_complete_tx_timestamp(skb, sk, tstype, opt_stats);
 }

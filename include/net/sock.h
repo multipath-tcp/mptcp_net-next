@@ -2919,6 +2919,19 @@ bool skb_has_tx_timestamp(struct sk_buff *skb, const struct sock *sk);
 int skb_get_tx_timestamp(struct sk_buff *skb, struct sock *sk,
 			 struct timespec64 *ts);
 
+#define SK_DEFAULT_STAMP (-1L * NSEC_PER_SEC)
+
+/* Stamp reported by SIOCGSTAMP: none if conversion into bound clock failed. */
+static inline ktime_t sock_skb_stamp(const struct sock *sk,
+				     const struct sk_buff *skb)
+{
+	if (unlikely(!skb->tstamp && skb->swtstamp.cs_id &&
+		     sk_rx_clockid_bound(sk)))
+		return SK_DEFAULT_STAMP;
+
+	return skb->tstamp;
+}
+
 static inline void
 sock_recv_timestamp(struct msghdr *msg, struct sock *sk, struct sk_buff *skb)
 {
@@ -2938,7 +2951,7 @@ sock_recv_timestamp(struct msghdr *msg, struct sock *sk, struct sk_buff *skb)
 	     (tsflags & SOF_TIMESTAMPING_RAW_HARDWARE)))
 		__sock_recv_timestamp(msg, sk, skb);
 	else
-		sock_write_timestamp(sk, kt);
+		sock_write_timestamp(sk, sock_skb_stamp(sk, skb));
 
 	if (sock_flag(sk, SOCK_WIFI_STATUS) && skb_wifi_acked_valid(skb))
 		__sock_recv_wifi_status(msg, sk, skb);
@@ -2947,7 +2960,6 @@ sock_recv_timestamp(struct msghdr *msg, struct sock *sk, struct sk_buff *skb)
 void __sock_recv_cmsgs(struct msghdr *msg, struct sock *sk,
 		       struct sk_buff *skb);
 
-#define SK_DEFAULT_STAMP (-1L * NSEC_PER_SEC)
 static inline void sock_recv_cmsgs(struct msghdr *msg, struct sock *sk,
 				   struct sk_buff *skb)
 {
@@ -2962,7 +2974,7 @@ static inline void sock_recv_cmsgs(struct msghdr *msg, struct sock *sk,
 	if (READ_ONCE(sk->sk_flags) & FLAGS_RECV_CMSGS)
 		__sock_recv_cmsgs(msg, sk, skb);
 	else if (unlikely(sock_flag(sk, SOCK_TIMESTAMP)))
-		sock_write_timestamp(sk, skb->tstamp);
+		sock_write_timestamp(sk, sock_skb_stamp(sk, skb));
 	else if (unlikely(sock_read_timestamp(sk) == SK_DEFAULT_STAMP))
 		sock_write_timestamp(sk, 0);
 }
@@ -3190,9 +3202,11 @@ static inline bool sk_dev_equal_l3scope(struct sock *sk, int dif)
 void sock_def_readable(struct sock *sk);
 
 int sock_bindtoindex(struct sock *sk, int ifindex, bool lock_sk);
-void sock_set_timestamp(struct sock *sk, int optname, bool valbool);
+int sock_set_timestamp(struct sock *sk, int optname, bool valbool);
 int sock_set_timestamping(struct sock *sk, int optname,
-			  struct so_timestamping timestamping);
+			  struct so_timestamping_clockid timestamping);
+int sockopt_parse_so_timestamping(unsigned int optlen, sockptr_t optval,
+				  struct so_timestamping_clockid *timestamping);
 
 bool swtstamp_clockid_valid(clockid_t clockid);
 int swtstamp_add_clockid(clockid_t clockid);
@@ -3201,6 +3215,17 @@ void swtstamp_del_clockid(clockid_t clockid);
 bool swtstamp_skb_time(const struct sk_buff *skb, struct sock *sk,
 		       ktime_t *kt);
 void _swtstamp_resolve(struct sk_buff *skb, struct sock *sk);
+
+/*
+ * @skb must not be shared; bound sockets never report another clock,
+ * TX-only ones included.
+ */
+static __always_inline void swtstamp_resolve(struct sk_buff *skb,
+					     struct sock *sk)
+{
+	if (unlikely(READ_ONCE(sk->sk_tsflags) & SOF_TIMESTAMPING_BIND_CLOCKID))
+		_swtstamp_resolve(skb, sk);
+}
 
 static inline bool swtstamp_clock_now(clockid_t clockid, ktime_t *kt)
 {

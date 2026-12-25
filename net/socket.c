@@ -994,14 +994,21 @@ void __sock_recv_timestamp(struct msghdr *msg, struct sock *sk,
 	ktime_t hwtstamp;
 	u32 tsflags;
 
+	tsflags = READ_ONCE(sk->sk_tsflags);
+
 	/* Race occurred between timestamp enabling and packet
 	   receiving.  Fill in the current time for now. */
 	if (need_software_tstamp && skb->tstamp == 0) {
-		__net_timestamp(skb);
+		ktime_t now;
+
+		if (!(tsflags & SOF_TIMESTAMPING_BIND_CLOCKID))
+			__net_timestamp(skb);
+		else if (swtstamp_fill_now(skb, sk, &now))
+			skb->tstamp = now;
 		false_tstamp = 1;
 	}
 
-	if (need_software_tstamp) {
+	if (need_software_tstamp && skb->tstamp) {
 		if (!sock_flag(sk, SOCK_RCVTSTAMPNS)) {
 			if (new_tstamp) {
 				struct __kernel_sock_timeval tv;
@@ -1034,7 +1041,6 @@ void __sock_recv_timestamp(struct msghdr *msg, struct sock *sk,
 	}
 
 	memset(&tss, 0, sizeof(tss));
-	tsflags = READ_ONCE(sk->sk_tsflags);
 	if (tsflags & SOF_TIMESTAMPING_SOFTWARE &&
 	    (tsflags & SOF_TIMESTAMPING_RX_SOFTWARE ||
 	    skb_is_err_queue(skb) ||
