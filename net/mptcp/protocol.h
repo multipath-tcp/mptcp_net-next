@@ -488,17 +488,11 @@ static inline struct mptcp_data_frag *mptcp_send_next(struct sock *sk)
 						     list_next_entry(cur, list);
 }
 
-static inline struct mptcp_data_frag *mptcp_pending_tail(const struct sock *sk)
+static inline struct mptcp_data_frag *mptcp_rtx_tail(struct sock *sk)
 {
-	const struct mptcp_sock *msk = mptcp_sk(sk);
+	struct mptcp_sock *msk = mptcp_sk(sk);
 
-	if (!msk->first_pending)
-		return NULL;
-
-	if (WARN_ON_ONCE(list_empty(&msk->rtx_queue)))
-		return NULL;
-
-	return list_last_entry(&msk->rtx_queue, struct mptcp_data_frag, list);
+	return list_last_entry_or_null(&msk->rtx_queue, struct mptcp_data_frag, list);
 }
 
 static inline struct mptcp_data_frag *mptcp_rtx_head(struct sock *sk)

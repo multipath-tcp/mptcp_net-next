@@ -2185,10 +2185,10 @@ static int mptcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 		if (!copy_limit)
 			goto wait_for_memory;
 
-		/* reuse tail pfrag, if possible, or carve a new one from the
-		 * page allocator
+		/* reuse tail pfrag, if possible, even if already sent, or carve
+		 * a new one from the page allocator
 		 */
-		dfrag = mptcp_pending_tail(sk);
+		dfrag = mptcp_rtx_tail(sk);
 		dfrag_collapsed = mptcp_frag_can_collapse_to(msk, pfrag, dfrag);
 		if (!dfrag_collapsed) {
 			if (!mptcp_page_frag_refill(sk, pfrag))
@@ -2231,9 +2231,9 @@ static int mptcp_sendmsg(struct sock *sk, struct msghdr *msg, size_t len)
 		if (!dfrag_collapsed) {
 			get_page(dfrag->page);
 			list_add_tail(&dfrag->list, &msk->rtx_queue);
-			if (!msk->first_pending)
-				msk->first_pending = dfrag;
 		}
+		if (!msk->first_pending)
+			msk->first_pending = dfrag;
 		pr_debug("msk=%p dfrag at seq=%llu len=%u sent=%u new=%d\n", msk,
 			 dfrag->data_seq, dfrag->data_len, dfrag->already_sent,
 			 !dfrag_collapsed);
@@ -2251,7 +2251,7 @@ wait_for_memory:
 	if (copied) {
 		/* mark the last dfrag with EOR if MSG_EOR was set */
 		if (msg->msg_flags & MSG_EOR) {
-			struct mptcp_data_frag *dfrag = mptcp_pending_tail(sk);
+			struct mptcp_data_frag *dfrag = mptcp_rtx_tail(sk);
 
 			if (dfrag)
 				dfrag->eor = 1;
