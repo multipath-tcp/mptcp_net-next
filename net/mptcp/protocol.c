@@ -3238,6 +3238,9 @@ static void __mptcp_retrans(struct sock *sk)
 		sent_seq = dfrag->already_sent + dfrag->data_seq;
 		if (after64(sent_seq, msk->snd_nxt))
 			WRITE_ONCE(msk->snd_nxt, sent_seq);
+		if (dfrag == msk->first_pending &&
+		    dfrag->already_sent == dfrag->data_len)
+			msk->first_pending = mptcp_send_next(sk);
 
 		/* Attempt the next fragment only if the current one is
 		 * completely retransmitted.
