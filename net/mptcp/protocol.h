@@ -911,16 +911,15 @@ static inline u64 mptcp_data_avail(const struct mptcp_sock *msk)
 
 static inline bool mptcp_epollin_ready(const struct sock *sk)
 {
-	u64 data_avail = mptcp_data_avail(mptcp_sk(sk));
+	const struct mptcp_sock *msk = mptcp_sk(sk);
+	u64 data_avail = mptcp_data_avail(msk);
 
 	if (!data_avail)
 		return false;
 
-	/* mptcp doesn't have to deal with small skbs in the receive queue,
-	 * as it can always coalesce them
-	 */
-	return (data_avail >= sk->sk_rcvlowat) ||
-		tcp_under_memory_pressure(sk);
+	/* Or no more data can come: buffer almost full, or closed window */
+	return data_avail >= sk->sk_rcvlowat || tcp_rmem_pressure(sk) ||
+	       READ_ONCE(msk->ack_seq) == atomic64_read(&msk->rcv_wnd_sent);
 }
 
 int mptcp_set_rcvlowat(struct sock *sk, int val);
