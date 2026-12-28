@@ -569,12 +569,11 @@ fill_local_laminar_endp(struct mptcp_sock *msk, struct mptcp_addr_info *remote,
 		local->flags = entry->flags;
 		local->ifindex = entry->ifindex;
 
-		if (entry->flags & MPTCP_PM_ADDR_FLAG_SUBFLOW) {
-			__clear_bit(local->addr.id, msk->pm.id_avail_bitmap);
-
-			if (local->addr.id != msk->mpc_endpoint_id)
-				msk->pm.local_addr_used++;
-		}
+		if ((entry->flags & MPTCP_PM_ADDR_FLAG_SUBFLOW) &&
+		    __test_and_clear_bit(local->addr.id,
+					 msk->pm.id_avail_bitmap) &&
+		    local->addr.id != msk->mpc_endpoint_id)
+			msk->pm.local_addr_used++;
 
 		msk->pm.extra_subflows++;
 		found = 1;
