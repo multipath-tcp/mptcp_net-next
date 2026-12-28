@@ -18,6 +18,7 @@
 #include <net/inet_common.h>
 #include <net/inet_hashtables.h>
 #include <net/protocol.h>
+#include <net/proto_memory.h>
 #include <net/tcp_states.h>
 #if IS_ENABLED(CONFIG_MPTCP_IPV6)
 #include <net/transp_v6.h>
@@ -297,9 +298,25 @@ static bool mptcp_can_ingest(const struct sock *sk)
 	       __mptcp_check_fallback(mptcp_sk(sk));
 }
 
+/* "Inspired" by tcp_clamp_window(): avoid dropping data already acked by TCP */
+static void mptcp_clamp_window(struct sock *sk)
+{
+	int rmem2 = READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_rmem[2]);
+
+	if (sk->sk_rcvbuf < rmem2 &&
+	    !(sk->sk_userlocks & SOCK_RCVBUF_LOCK) &&
+	    !tcp_under_memory_pressure(sk) &&
+	    sk_memory_allocated(sk) < sk_prot_mem_limits(sk, 0))
+		WRITE_ONCE(sk->sk_rcvbuf, min(sk_rmem_alloc_get(sk), rmem2));
+}
+
 static bool mptcp_try_rmem_schedule(struct sock *sk, const struct sk_buff *skb)
 {
 	if (!mptcp_can_ingest(sk)) {
+		mptcp_clamp_window(sk);
+		if (mptcp_can_ingest(sk))
+			return true;
+
 		mptcp_prune_ofo_queue(sk, skb);
 		return mptcp_can_ingest(sk);
 	}
