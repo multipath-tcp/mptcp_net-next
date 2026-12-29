@@ -696,7 +696,7 @@ static void mptcp_pm_nl_add_addr_received(struct mptcp_sock *msk)
 	mptcp_pm_announce_addr(msk, &remote, true);
 	mptcp_pm_addr_send_ack(msk);
 
-	/* Too early to create subflows: only echo this ADD_ADDR */
+	/* Too early, or after a fallback: only echo this ADD_ADDR */
 	if (!READ_ONCE(msk->fully_established)) {
 		WRITE_ONCE(msk->pm.work_pending, true);
 		return;
