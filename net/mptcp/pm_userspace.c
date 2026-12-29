@@ -162,6 +162,7 @@ static int mptcp_pm_userspace_get_local_id(struct mptcp_sock *msk,
 					   struct mptcp_pm_addr_entry *skc)
 {
 	struct mptcp_pm_addr_entry *entry;
+	struct mptcp_addr_info msk_local;
 	int id;
 
 	spin_lock_bh(&msk->pm.lock);
@@ -171,6 +172,12 @@ static int mptcp_pm_userspace_get_local_id(struct mptcp_sock *msk,
 
 	if (id != -1)
 		return id;
+
+	/* Initial address used again after a removal: same ID, if still free */
+	mptcp_local_address((struct sock_common *)msk, &msk_local);
+	if (mptcp_addresses_equal(&msk_local, &skc->addr, false) &&
+	    !mptcp_pm_userspace_add_id0(msk, (struct sock *)msk))
+		return 0;
 
 	/* Same ID for all the subflows using this address */
 	skc->addr.port = 0;
@@ -276,37 +283,6 @@ int mptcp_pm_nl_announce_doit(struct sk_buff *skb, struct genl_info *info)
 	return err;
 }
 
-static int mptcp_userspace_pm_remove_id_zero_address(struct mptcp_sock *msk)
-{
-	struct mptcp_rm_list list = { .nr = 0 };
-	struct mptcp_subflow_context *subflow;
-	struct sock *sk = (struct sock *)msk;
-	bool has_id_0 = false;
-	int err = -EINVAL;
-
-	lock_sock(sk);
-	mptcp_for_each_subflow(msk, subflow) {
-		if (READ_ONCE(subflow->local_id) == 0) {
-			has_id_0 = true;
-			break;
-		}
-	}
-	if (!has_id_0)
-		goto remove_err;
-
-	list.ids[list.nr++] = 0;
-
-	spin_lock_bh(&msk->pm.lock);
-	mptcp_pm_remove_addr(msk, &list);
-	spin_unlock_bh(&msk->pm.lock);
-
-	err = 0;
-
-remove_err:
-	release_sock(sk);
-	return err;
-}
-
 static void
 mptcp_userspace_pm_remove_addr_entry(struct mptcp_sock *msk,
 				     struct mptcp_pm_addr_entry *entry)
@@ -348,11 +324,6 @@ int mptcp_pm_nl_remove_doit(struct sk_buff *skb, struct genl_info *info)
 		return err;
 
 	sk = (struct sock *)msk;
-
-	if (id_val == 0) {
-		err = mptcp_userspace_pm_remove_id_zero_address(msk);
-		goto out;
-	}
 
 	lock_sock(sk);
 
@@ -728,15 +699,14 @@ int mptcp_userspace_pm_get_addr(u8 id, struct mptcp_pm_addr_entry *addr,
 }
 
 /* Add the initial local address (ID0) to the local list: easier that way */
-void mptcp_pm_userspace_add_id0(struct mptcp_sock *msk, const struct sock *ssk)
+int mptcp_pm_userspace_add_id0(struct mptcp_sock *msk, const struct sock *ssk)
 {
 	struct mptcp_pm_addr_entry entry = { 0 };
 
 	mptcp_local_address((struct sock_common *)ssk, &entry.addr);
 	entry.addr.port = 0; /* msk port */
 
-	/* Errors are fine: already added by the daemon, or no memory */
-	mptcp_userspace_pm_append_new_local_addr(msk, &entry, false);
+	return mptcp_userspace_pm_append_new_local_addr(msk, &entry, false);
 }
 
 static struct mptcp_pm_ops mptcp_pm_userspace = {
