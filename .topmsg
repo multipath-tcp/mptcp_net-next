@@ -1,2 +1,48 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-diag-fix-listeners-missing-from-the-dump
+From: Luciano Nery <luciano@lucianonery.dev>
+Subject: [PATCH] mptcp: diag: fix listeners missing from the dump
+
+"ss -Ml" does not show all MPTCP listeners when several of them share a
+bucket of the listening hash, for example with SO_REUSEPORT. With N
+listeners on the same address and port:
+
+  opened: 1 2 3 8 16
+  shown:  1 2 2 4 6
+
+mptcp_diag_dump_listeners() stores the position to continue from in
+diag_ctx->l_num and compares it with num, the position of the current
+socket in the bucket. After each socket that was dumped it also sets num
+back to 0, so num is behind the real position and the following sockets
+look as if they had been dumped already.
+
+Do not reset num. It is set to 0 at the start of each bucket.
+
+While at it, also remove the previous line setting l_num: after a dumped
+socket, ++num makes num equal to l_num, so nothing else is skipped in
+this bucket. l_num is then always overwritten: with num when the message
+is full, or with 0 at the end of the bucket.
+
+The bug was found with the help of an AI coding assistant, which also
+helped write the fix. More exactly, I used an Opus 5.6 orchestrator with
+Mythos 5.2 subagents.
+
+To reproduce, as any user and on an unmodified kernel:
+
+  import socket, subprocess
+  keep = []
+  for i in range(16):
+      s = socket.socket(socket.AF_INET, socket.SOCK_STREAM, 262)
+      s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+      s.bind(('127.0.0.1', 45123)); s.listen(8); keep.append(s)
+  subprocess.run('ss -HMln | grep -c :45123', shell=True)
+
+This prints 6 without this change and 16 with it.
+
+Tested in QEMU: with 16, 100 and 600 listeners the dump shows 6, 14 and 47
+of them without this change, and each of them once with it, also with a
+4096-byte receive buffer. The diag.sh selftest passes with and without this
+change, as it has no test for this case. It needed longer timeouts because
+the emulated machine is slow.
+
+Fixes: 4fa39b701ce9 ("mptcp: listen diag dump support")
+Signed-off-by: Luciano Nery <luciano@lucianonery.dev>
+Reviewed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
