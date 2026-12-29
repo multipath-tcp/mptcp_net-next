@@ -1,2 +1,50 @@
 From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/tcp-ulp-fix-torn-ops-when-cloning-a-listener
+Subject: [PATCH] tcp: ulp: fix torn ops when cloning a listener
+
+When accepting a connection, the listener is cloned without its lock: it
+can be closed at the same time. Its ULP is then released, and the
+pointer to the ULP ops is cleared. If this happens during the copy, the
+new socket can get only one half of this pointer: the copied area is not
+aligned on 8 bytes. The kernel then crashes when using it to clone the
+ULP.
+
+To fix this, read this pointer from the listener again, in one go. If it
+was not set, don't do that: a former listener can get a ULP that cannot
+be cloned, e.g. espintcp. This other race is fixed by the next commit.
+
+Only the MPTCP listeners are affected here, even with plain TCP clients:
+the other ULPs cannot be used with a listener. The previous commit
+handles the case where the ULP has already been released.
+
+This issue has been observed while testing another patch, by closing
+MPTCP listeners in a loop, while clients are connecting to them:
+
+  BUG: unable to handle page fault for address: 0000000082875d78
+  Oops: Oops: 0000 [#1] SMP NOPTI
+  RIP: 0010:inet_csk_clone_lock (net/ipv4/inet_connection_sock.c:1201 net/ipv4/inet_connection_sock.c:1270)
+  Call Trace:
+   <IRQ>
+   tcp_create_openreq_child (net/ipv4/tcp_minisocks.c:557)
+   tcp_v4_syn_recv_sock (net/ipv4/tcp_ipv4.c:1740)
+   subflow_syn_recv_sock (net/mptcp/subflow.c:934)
+   tcp_check_req (net/ipv4/tcp_minisocks.c:942)
+   tcp_v4_rcv (net/ipv4/tcp_ipv4.c:2228)
+   (...)
+
+Note for the backports: before commit 55250b83b02a ("inet: reduce
+inet_csk_clone_lock() indent level"), in v6.15, inet_clone_ulp() was
+called from a nested block: the new lines have to be added just before
+this call, with one more tab.
+
+Fixes: 1323059301c8 ("tcp, ulp: Add clone operation to tcp_ulp_ops")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+---
+Note: SMC no longer uses a ULP in the stable versions either: "net/smc:
+Introduce TCP ULP support" has been reverted there as well.
+
+Note: no need for a WRITE_ONCE() when setting a ULP: with the next
+patch, this is no longer done while the socket is being cloned.
+
+Note: about the original sk_prot kept by the new subflow in some cases,
+see the note in the previous patch: not new, and harmless.
