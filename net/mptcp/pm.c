@@ -195,25 +195,21 @@ bool mptcp_pm_announced_remove(struct mptcp_sock *msk,
 	return ret;
 }
 
-bool mptcp_pm_announced_has_ssk(struct mptcp_sock *msk, const struct sock *ssk)
+/* Return the ID announced with the address and port used by ssk, or -1 */
+int mptcp_pm_announced_get_id(struct mptcp_sock *msk, const struct sock *ssk)
 {
 	struct mptcp_pm_add_addr *entry;
 	struct mptcp_addr_info saddr;
-	bool ret = false;
+	int id;
 
 	mptcp_local_address((struct sock_common *)ssk, &saddr);
 
 	spin_lock_bh(&msk->pm.lock);
-	list_for_each_entry(entry, &msk->pm.anno_list, list) {
-		if (mptcp_addresses_equal(&entry->addr, &saddr, true)) {
-			ret = true;
-			goto out;
-		}
-	}
-
-out:
+	entry = mptcp_pm_announced_lookup(msk, &saddr);
+	id = entry ? entry->addr.id : -1;
 	spin_unlock_bh(&msk->pm.lock);
-	return ret;
+
+	return id;
 }
 
 static void __mptcp_pm_send_ack(struct mptcp_sock *msk,
