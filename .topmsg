@@ -1,2 +1,45 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-close-the-subflows-from-the-join-list
+From: Tao Cui <cuitao@kylinos.cn>
+Subject: [PATCH] mptcp: close the subflows from the join list
+
+If a passive MP_JOIN subflow gets established while the MPTCP socket is
+owned by the user, it is added to a list, flushed when the socket is
+released. In case of disconnect, this flush is skipped: the subflow
+stays established, and it is leaked with the MPTCP socket.
+
+Similarly, if this socket is closed at that time, e.g. by close() with
+unread data, this subflow is only reset by this flush, after the other
+subflows have been closed: it is never closed, and leaked too. A peer
+can then try to trigger this on purpose.
+
+To fix this, flush this list before closing all the subflows. Nothing
+more can be added to it then: since "mptcp: forbid fallback when queuing
+an MP_JOIN", the state is checked under the lock protecting this list.
+On kernels without this other fix, e.g. v5.15, this check is needed too.
+
+The disconnect case has been reported by Sashiko, and the close() case
+found by an AI code review agent, both while reviewing other patches.
+Both cases have been confirmed with a debug patch keeping the MPTCP
+socket locked in close() and disconnect(), and Packetdrill scripts: in
+the meantime, an MP_JOIN subflow is established. Without this patch, the
+number of allocated sockets was increasing with each close(), and the
+subflow was still established after the disconnect:
+
+  mpj_join_list_disconnect.pkt:29: error executing `test $(ss -Htan state established | wc -l) -eq 0` command: non-zero status 1
+
+Note for the backports: before commit 9d8295960300 ("mptcp: make
+mptcp_destroy_common() static"), in v6.19, this function was lower in
+the file: the same lines have to be added there.
+
+Fixes: 3e5014909b56 ("mptcp: cleanup MPJ subflow list handling")
+Cc: stable@vger.kernel.org
+Signed-off-by: Tao Cui <cuitao@kylinos.cn>
+Co-developed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+---
+Note: if an MP_JOIN is refused while a disconnect resets the PM
+counters, a warning can still be triggered when decrementing
+extra_subflows. This is fixed by "mptcp: pm: tolerate extra_subflows
+reset on disconnect", later in this series.
+
+Note: the comment in mptcp_finish_join() is updated by "mptcp: detach
+refused MP_JOIN subflows from the socket", next patches.
