@@ -1,2 +1,39 @@
 From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-pm-kernel-laminar-set-ID-0-if-needed
+Subject: [PATCH] mptcp: pm: kernel: laminar: set ID 0 if needed
+
+The address used by the initial subflow always has the ID 0, even if it
+is linked to an endpoint, with another ID. When this subflow is closed,
+and this endpoint has the 'laminar' flag, it can be used again to create
+a subflow to an address announced by the other peer. But this was done
+with the ID of the endpoint.
+
+The other peer then sees the same address with two different IDs, and
+this subflow is not closed when the endpoint is removed, because the ID
+0 is used there. Set the ID 0, similar to what is done with the other
+types of endpoints.
+
+This is only possible when the endpoint linked to the initial subflow is
+known, which might not be the case yet, e.g. if it has just been added.
+This limitation is not specific to the 'laminar' endpoints, and will be
+handled separately.
+
+This issue was found by an AI code review agent (Sashiko), and can be
+reproduced: the new subflow has the ID 1, and it stays established after
+having removed the endpoint.
+
+Fixes: 539f6b9de39e ("mptcp: pm: in-kernel: add laminar endpoints")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+---
+Note: "mptcp: pm: kernel: always use ID 0 for MPC endp" is going to be
+sent to net-next later, for the case when the endpoint used by the
+initial subflow is not known yet: not specific to the 'laminar'
+endpoints, and with a limited impact.
+
+Note: "mptcp: pm: kernel: laminar: skip endp with a port" is going to be
+sent to net-next later: a 'laminar' endpoint with a port cannot be used,
+and prevents the use of the next ones, this is not new.
+
+Note: "mptcp: pm: kernel: respect subflows limit" is going to be sent to
+-net later: the number of subflows can go over the limit when an
+ADD_ADDR is received, whatever the endpoints, this is not new.
