@@ -1,2 +1,52 @@
 From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-don-t-release-the-listener-s-context-twice
+Subject: [PATCH] mptcp: don't release the listener's context twice
+
+When accepting a connection, the listener is cloned without its lock: it
+can be closed at the same time. If its ULP has just been released, it is
+not cloned, and the new subflow keeps a pointer to the subflow context
+of the listener.
+
+If the connection then falls back to TCP, because the third ACK has no
+MPTCP options, this context was released as if it was the one of the new
+subflow: it was removed from a list, and freed, a second time.
+
+To fix this, handle this case like when the context of the new subflow
+cannot be allocated: it is no longer an MPTCP subflow. The original
+sk_prot might have already been restored on the listener before the
+copy: don't modify it then, not to use the IPv4 one with IPv6 sockets.
+Similarly, an IPv4 client must not save its ops in the context of an
+IPv6 listener: they could then be used with an IPv6 client.
+
+This issue has been found while working on the next commit, and
+confirmed by closing MPTCP listeners in a loop, while MPTCP clients are
+connecting to them, and a firewall is removing the MPTCP options from
+the third ACKs:
+
+  Oops: general protection fault, probably for non-canonical address 0xdead000000000108: 0000 [#1] SMP NOPTI
+  RIP: 0010:mptcp_subflow_drop_ctx (include/linux/list.h:264 include/linux/list.h:275 net/mptcp/subflow.c:839)
+  Call Trace:
+   <IRQ>
+   subflow_syn_recv_sock (net/mptcp/subflow.c:1059)
+   tcp_check_req (net/ipv4/tcp_minisocks.c:942)
+   tcp_v4_rcv (net/ipv4/tcp_ipv4.c:2228)
+   ip_protocol_deliver_rcu (net/ipv4/ip_input.c:207 (discriminator 2))
+   (...)
+
+Note for the backports: sk_prot is only overridden since commit
+b19bc2945b40 ("mptcp: implement delegated actions"), in v5.12: the
+modification in mptcp_subflow_ops_undo_override() is not needed before.
+
+Fixes: 4c8941de781c ("mptcp: avoid flipping mp_capable field in syn_recv_sock()")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+---
+Note: if the listener is cloned after the release of its ULP, but before
+its ops are cleared, the new subflow keeps the original sk_prot. This is
+not new, and harmless, also with an MP_JOIN: cloned from a listener
+already marked as shut down, the new subflow is closed by TCP as soon as
+it is established.
+
+Note: a BPF program can also read this context while it is being
+released: this is not new, and fixed by "mptcp: bpf: fix NULL deref and
+UAF in bpf_mptcp_sock_from_subflow()", under review:
+https://lore.kernel.org/20261209100009.1798191-2-kalpan.jani@mpiricsoftware.com
