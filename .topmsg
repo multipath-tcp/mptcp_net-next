@@ -1,2 +1,48 @@
 From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/tcp-fix-torn-CC-ops-when-cloning-a-listener
+Subject: [PATCH] tcp: fix torn CC ops when cloning a listener
+
+A listener is cloned without its lock when accepting a connection. Its
+congestion control can then be changed during the copy: the new socket
+can get one half of the pointer to the previous ops, and the other half
+from the new one. The kernel then crashes when using it.
+
+The ops from the kernel image and its modules usually have the same
+upper half: this should only happen when switching from or to a BPF one,
+allocated dynamically.
+
+To fix this, read this pointer from the listener again, in one go.
+
+This issue has been found by an AI code review agent (Clashiko), while
+reviewing a similar fix for the ULP ops, and confirmed with a debug
+patch registering a congestion control allocated dynamically, as with
+BPF. A listener was switching between it and Reno in a loop, while
+clients were connecting to it:
+
+  BUG: unable to handle page fault for address: ffffffff02992af0
+  Oops: Oops: 0000 [#1] SMP NOPTI
+  RIP: 0010:tcp_ca_openreq_child (include/linux/bpf.h:2497 net/ipv4/tcp_minisocks.c:524)
+  Call Trace:
+   <IRQ>
+   tcp_v4_syn_recv_sock (net/ipv4/tcp_ipv4.c:1781)
+   tcp_check_req (net/ipv4/tcp_minisocks.c:942)
+   tcp_v4_rcv (net/ipv4/tcp_ipv4.c:2228)
+   ip_protocol_deliver_rcu (net/ipv4/ip_input.c:207 (discriminator 2))
+   (...)
+
+Note for the backports: before commit 55250b83b02a ("inet: reduce
+inet_csk_clone_lock() indent level"), in v6.15, this code was in a
+nested block: the new lines have to be added just after the call to
+inet_sk_set_state(), with one more tab.
+
+Fixes: 0baf26b0fcd7 ("bpf: tcp: Support tcp_congestion_ops in bpf")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+---
+Cc: Martin KaFai Lau <martin.lau@linux.dev>
+Cc: Alexei Starovoitov <ast@kernel.org>
+Cc: bpf@vger.kernel.org
+
+Note: a BPF program attached to the inet_csk_clone LSM hook can set the
+CC of the new socket before tcp_ca_openreq_child(): a reference which
+has not been taken yet is then released. This is not new, and not linked
+to a listener modified during the copy.
