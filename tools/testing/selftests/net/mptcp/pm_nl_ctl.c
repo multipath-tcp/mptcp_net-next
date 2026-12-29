@@ -35,14 +35,14 @@ static void syntax(char *argv[])
 	fprintf(stderr, "\tcsf lip <local-ip> lid <local-id> rip <remote-ip> rport <remote-port> token <token>\n");
 	fprintf(stderr, "\tdsf lip <local-ip> lport <local-port> rip <remote-ip> rport <remote-port> token <token>\n");
 	fprintf(stderr, "\tdel <id> [<ip>]\n");
-	fprintf(stderr, "\tget <id>\n");
+	fprintf(stderr, "\tget <id> [token <token>]\n");
 	fprintf(stderr, "\tset [<ip>] [id <nr>] flags [no]backup|[no]fullmesh [port <nr>] [token <token>] [rip <ip>] [rport <port>]\n");
 	fprintf(stderr, "\tflush\n");
-	fprintf(stderr, "\tdump\n");
+	fprintf(stderr, "\tdump [token <token>]\n");
 	fprintf(stderr, "\tlimits [<rcv addr max> <subflow max>]\n");
 	fprintf(stderr, "\tevents\n");
 	fprintf(stderr, "\tlisten <local-ip> <local-port>\n");
-	exit(0);
+	exit(1);
 }
 
 static int init_genl_req(char *data, int family, int cmd, int version)
@@ -239,8 +239,17 @@ static int do_nl_req(int fd, struct nlmsghdr *nh, int len, int max)
 	rem = ret;
 	/* Beware: the NLMSG_NEXT macro updates the 'rem' argument */
 	for (; NLMSG_OK(nh, rem); nh = NLMSG_NEXT(nh, rem)) {
-		if (nh->nlmsg_type == NLMSG_DONE)
+		if (nh->nlmsg_type == NLMSG_DONE) {
+			int dump_err;
+
+			memcpy(&dump_err, NLMSG_DATA(nh), sizeof(dump_err));
+			if (dump_err) {
+				fprintf(stderr, "netlink dump error %d (%s)\n",
+					dump_err, strerror(-dump_err));
+				err = 1;
+			}
 			break;
+		}
 
 		if (nh->nlmsg_type == NLMSG_ERROR && nl_error(nh))
 			err = 1;
