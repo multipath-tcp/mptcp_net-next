@@ -1,2 +1,60 @@
 From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/tcp-ulp-deny-espintcp-on-a-former-listener
+Subject: [PATCH] tcp: ulp: deny espintcp on a former listener
+
+When accepting a connection, the listener is cloned without its lock: it
+can be shut down at the same time, then get the espintcp ULP, which is
+refused with a listener, while it is still being copied.
+
+If this ULP is set before the copy, the kernel crashes when trying to
+clone it, as this is not supported. If it is still being initialised,
+the new socket gets its context and its destructor, but not its ops:
+this context is then freed with this new socket, while the former
+listener still uses it.
+
+As done in commit 8cc3aef0cb19 ("tcp: Do not allow buggy transitions
+between ehash and lhash2."), deny this transition. It is useless: a
+former listener can no longer be connected, nor listen again with such a
+ULP. The error is the same as with a listener. The other ULP that cannot
+be cloned, tls, was already refused in both cases.
+
+This issue was found by an AI code review agent (Clashiko), while
+reviewing the previous commit. It has been reproduced with a debug patch
+adding delays before the copy, and at the end of the initialisation, to
+widen the race windows:
+
+  BUG: kernel NULL pointer dereference, address: 0000000000000000
+  RIP: 0010:0x0
+  Call Trace:
+   <IRQ>
+   inet_csk_clone_lock (net/ipv4/inet_connection_sock.c:1204 net/ipv4/inet_connection_sock.c:1276)
+   tcp_create_openreq_child (net/ipv4/tcp_minisocks.c:557)
+   tcp_v4_syn_recv_sock (net/ipv4/tcp_ipv4.c:1750)
+   tcp_check_req (net/ipv4/tcp_minisocks.c:942)
+   tcp_v4_rcv (net/ipv4/tcp_ipv4.c:2238)
+   (...)
+
+Or, in the second case:
+
+  BUG: KFENCE: use-after-free write in strp_stop+0x2b/0x50
+  BUG: KFENCE: invalid free in __sk_destruct+0x76/0x670
+
+Note for the backports: this depends on the commit mentioned above, for
+unhashed_state. It is not in v5.15 and older versions.
+
+Fixes: e27cca96cd68 ("xfrm: add espintcp (RFC 8229)")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+---
+Cc: Steffen Klassert <steffen.klassert@secunet.com>
+Cc: Herbert Xu <herbert@gondor.apana.org.au>
+Cc: Sabrina Dubroca <sd@queasysnail.net>
+
+Note: a former connection can also be seen as a listener for a short
+time, when listen() is refused. This is not new, and fixed by "tcp: fix
+nasty UAF when listen() fails on a previously connected socket", under
+review:
+https://lore.kernel.org/20261219162112.25733-1-juanagusnicco@gmail.com
+
+Note: "tcp: ulp: keep zerocopy after a refused ULP" is going to be sent
+to net-next later. It fixes __tcp_set_ulp(), disabling the zerocopy with
+io_uring even when the ULP is refused: this is not new.
