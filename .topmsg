@@ -1,2 +1,52 @@
 From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-forbid-fallback-when-queuing-an-MP_JOIN
+Subject: [PATCH] mptcp: forbid fallback when queuing an MP_JOIN
+
+A fallback to TCP, or an MP_FAIL without reset, is only possible on the
+initial subflow, and if no MP_JOIN subflow has been established. But if
+a passive one gets established while the MPTCP socket is owned by the
+user, the fallback is only forbidden when this socket is released.
+
+In between, data can be received on this MP_JOIN subflow: without DSS,
+the connection falls back to TCP because of it, and with a bad checksum,
+a warning is triggered. A peer can then try to trigger it on purpose:
+
+  WARNING: net/mptcp/subflow.c:1422 at mptcp_subflow_data_available+0xffe/0x1030, CPU#3: packetdrill/252
+  Call Trace:
+   <TASK>
+   subflow_data_ready (net/mptcp/subflow.c:1637)
+   tcp_data_queue (net/ipv4/tcp_input.c:5791)
+   tcp_rcv_established (net/ipv4/tcp_input.c:6982)
+   tcp_v4_do_rcv (net/ipv4/tcp_ipv4.c:1903)
+   tcp_v4_rcv (net/ipv4/tcp_ipv4.c:2310)
+   (...)
+
+To fix this, forbid the fallback when queuing this subflow, as it was
+done before the commit mentioned below. Also reject it at that time if
+it would be rejected when the socket is released, e.g. after an MP_FAIL
+on the initial subflow, or if the socket is being closed.
+
+This issue has been found by AI code review agents, while reviewing
+other patches, and confirmed with a debug patch keeping the MPTCP socket
+locked in recvmsg(), and Packetdrill scripts: in the meantime, an
+MP_JOIN subflow is established, and data with a bad checksum is received
+on it, causing the warning above, or data without DSS. Without this
+patch, the subflow was then not reset:
+
+  mpj_join_list_no_dss.pkt:30: error handling packet: live packet field tcp_rst: expected: 1 (0x1) vs actual: 0 (0x0)
+
+Note for the backports: before commit e777a7fb06b1 ("mptcp: grafting MPJ
+subflow earlier"), in v6.19, mptcp_sock_check_graft() was not called
+here: do not add this call.
+
+Fixes: 55b47ca7d808 ("mptcp: fix active subflow finalization")
+Cc: stable@vger.kernel.org
+Signed-off-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+---
+Note: if an MP_JOIN is refused while a disconnect resets the PM
+counters, a warning can still be triggered when decrementing
+extra_subflows. This is fixed by "mptcp: pm: tolerate extra_subflows
+reset on disconnect", later in this series.
+
+Note: two other issues with the join list are fixed by the next patches:
+"mptcp: keep mapping when flushing the join list", and "mptcp: close the
+subflows from the join list" for the disconnect case.
