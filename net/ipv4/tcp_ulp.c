@@ -144,8 +144,10 @@ static int __tcp_set_ulp(struct sock *sk, const struct tcp_ulp_ops *ulp_ops)
 	if (sk->sk_socket)
 		clear_bit(SOCK_SUPPORT_ZC, &sk->sk_socket->flags);
 
+	/* a former listener might still be being cloned, without its lock */
 	err = -ENOTCONN;
-	if (!ulp_ops->clone && sk->sk_state == TCP_LISTEN)
+	if (!ulp_ops->clone &&
+	    (sk->sk_state == TCP_LISTEN || icsk->unhashed_state == TCP_LISTEN))
 		goto out_err;
 
 	err = ulp_ops->init(sk);
