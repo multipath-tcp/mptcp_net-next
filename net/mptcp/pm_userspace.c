@@ -224,6 +224,22 @@ static struct mptcp_sock *mptcp_userspace_pm_get_sock(const struct genl_info *in
 	return msk;
 }
 
+/* Only if not disconnected in the meantime: not for the next connection */
+static bool mptcp_userspace_pm_lock_sock(struct mptcp_sock *msk,
+					 const struct genl_info *info)
+{
+	struct nlattr *token = info->attrs[MPTCP_PM_ATTR_TOKEN];
+	struct sock *sk = (struct sock *)msk;
+
+	lock_sock(sk);
+	if (nla_get_u32(token) == msk->token)
+		return true;
+
+	release_sock(sk);
+	NL_SET_ERR_MSG_ATTR(info->extack, token, "invalid token");
+	return false;
+}
+
 int mptcp_pm_nl_announce_doit(struct sk_buff *skb, struct genl_info *info)
 {
 	struct mptcp_pm_addr_entry addr_val;
@@ -261,14 +277,18 @@ int mptcp_pm_nl_announce_doit(struct sk_buff *skb, struct genl_info *info)
 		goto announce_err;
 	}
 
+	if (!mptcp_userspace_pm_lock_sock(msk, info)) {
+		err = -EINVAL;
+		goto announce_err;
+	}
+
 	err = mptcp_userspace_pm_append_new_local_addr(msk, &addr_val, false);
 	if (err < 0) {
 		NL_SET_ERR_MSG_ATTR(info->extack, addr,
 				    "did not match address and id");
-		goto announce_err;
+		goto release_sock;
 	}
 
-	lock_sock(sk);
 	spin_lock_bh(&msk->pm.lock);
 
 	if (mptcp_pm_announced_alloc(msk, &addr_val.addr)) {
@@ -278,9 +298,11 @@ int mptcp_pm_nl_announce_doit(struct sk_buff *skb, struct genl_info *info)
 	}
 
 	spin_unlock_bh(&msk->pm.lock);
-	release_sock(sk);
 
 	err = 0;
+release_sock:
+	release_sock(sk);
+
  announce_err:
 	sock_put(sk);
 	return err;
@@ -328,7 +350,10 @@ int mptcp_pm_nl_remove_doit(struct sk_buff *skb, struct genl_info *info)
 
 	sk = (struct sock *)msk;
 
-	lock_sock(sk);
+	if (!mptcp_userspace_pm_lock_sock(msk, info)) {
+		sock_put(sk);
+		return err;
+	}
 
 	spin_lock_bh(&msk->pm.lock);
 	match = mptcp_userspace_pm_lookup_addr_by_id(msk, id_val);
@@ -413,21 +438,23 @@ int mptcp_pm_nl_subflow_create_doit(struct sk_buff *skb, struct genl_info *info)
 	if (!entry.addr.id)
 		entry.addr.port = 0;
 
+	if (!mptcp_userspace_pm_lock_sock(msk, info)) {
+		err = -EINVAL;
+		goto create_err;
+	}
+
 	err = mptcp_userspace_pm_append_new_local_addr(msk, &entry, false);
 	if (err < 0) {
 		NL_SET_ERR_MSG_ATTR(info->extack, laddr,
 				    "did not match address and id");
-		goto create_err;
+		goto release_sock;
 	}
 
 	spin_lock_bh(&msk->pm.lock);
 	msk->pm.extra_subflows++;
 	spin_unlock_bh(&msk->pm.lock);
 
-	lock_sock(sk);
 	err = __mptcp_subflow_connect(sk, &local, &addr_r);
-	release_sock(sk);
-
 	if (err) {
 		GENL_SET_ERR_MSG_FMT(info, "connect error: %d", err);
 
@@ -435,6 +462,9 @@ int mptcp_pm_nl_subflow_create_doit(struct sk_buff *skb, struct genl_info *info)
 		mptcp_userspace_pm_delete_local_addr(msk, &entry);
 		spin_unlock_bh(&msk->pm.lock);
 	}
+
+release_sock:
+	release_sock(sk);
 
  create_err:
 	sock_put(sk);
@@ -544,7 +574,11 @@ int mptcp_pm_nl_subflow_destroy_doit(struct sk_buff *skb, struct genl_info *info
 		goto destroy_err;
 	}
 
-	lock_sock(sk);
+	if (!mptcp_userspace_pm_lock_sock(msk, info)) {
+		err = -EINVAL;
+		goto destroy_err;
+	}
+
 	ssk = mptcp_nl_find_ssk(msk, &addr_l.addr, &addr_r);
 	if (!ssk) {
 		GENL_SET_ERR_MSG(info, "subflow not found");
@@ -609,6 +643,11 @@ int mptcp_userspace_pm_set_flags(struct mptcp_pm_addr_entry *local,
 	if (local->flags & MPTCP_PM_ADDR_FLAG_BACKUP)
 		bkup = 1;
 
+	if (!mptcp_userspace_pm_lock_sock(msk, info)) {
+		ret = -EINVAL;
+		goto set_flags_err;
+	}
+
 	spin_lock_bh(&msk->pm.lock);
 	entry = mptcp_userspace_pm_lookup_addr(msk, &local->addr);
 	if (entry) {
@@ -619,7 +658,6 @@ int mptcp_userspace_pm_set_flags(struct mptcp_pm_addr_entry *local,
 	}
 	spin_unlock_bh(&msk->pm.lock);
 
-	lock_sock(sk);
 	ret = mptcp_pm_mp_prio_send_ack(msk, &local->addr, &rem, bkup);
 	release_sock(sk);
 
@@ -654,7 +692,9 @@ int mptcp_userspace_pm_dump_addr(struct sk_buff *msg,
 
 	sk = (struct sock *)msk;
 
-	lock_sock(sk);
+	if (!mptcp_userspace_pm_lock_sock(msk, info))
+		goto out;
+
 	spin_lock_bh(&msk->pm.lock);
 	mptcp_for_each_userspace_pm_addr(msk, entry) {
 		if (is_init_id0(entry) || test_bit(entry->addr.id, bitmap->map))
@@ -669,6 +709,7 @@ int mptcp_userspace_pm_dump_addr(struct sk_buff *msg,
 	release_sock(sk);
 	ret = msg->len;
 
+out:
 	sock_put(sk);
 	return ret;
 }
@@ -687,7 +728,9 @@ int mptcp_userspace_pm_get_addr(u8 id, struct mptcp_pm_addr_entry *addr,
 
 	sk = (struct sock *)msk;
 
-	lock_sock(sk);
+	if (!mptcp_userspace_pm_lock_sock(msk, info))
+		goto out;
+
 	spin_lock_bh(&msk->pm.lock);
 	entry = mptcp_userspace_pm_lookup_addr_by_id(msk, id);
 	if (entry) {
@@ -697,6 +740,7 @@ int mptcp_userspace_pm_get_addr(u8 id, struct mptcp_pm_addr_entry *addr,
 	spin_unlock_bh(&msk->pm.lock);
 	release_sock(sk);
 
+out:
 	sock_put(sk);
 	return ret;
 }
