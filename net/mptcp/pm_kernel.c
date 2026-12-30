@@ -1000,6 +1000,20 @@ static bool mptcp_pm_kernel_get_priority(struct mptcp_sock *msk,
 	return backup;
 }
 
+/* The endpoints will only be looked at once fully established */
+static bool mptcp_pm_nl_too_early(struct mptcp_sock *msk)
+{
+	bool too_early;
+
+	spin_lock_bh(&msk->pm.lock);
+	too_early = !READ_ONCE(msk->fully_established);
+	if (too_early)
+		WRITE_ONCE(msk->pm.work_pending, true);
+	spin_unlock_bh(&msk->pm.lock);
+
+	return too_early;
+}
+
 static int mptcp_nl_add_subflow_or_signal_addr(struct net *net,
 					       struct mptcp_addr_info *addr)
 {
@@ -1010,8 +1024,7 @@ static int mptcp_nl_add_subflow_or_signal_addr(struct net *net,
 		struct sock *sk = (struct sock *)msk;
 		struct mptcp_addr_info mpc_addr;
 
-		if (!READ_ONCE(msk->fully_established) ||
-		    mptcp_pm_is_userspace(msk))
+		if (mptcp_pm_is_userspace(msk) || __mptcp_check_fallback(msk))
 			goto next;
 
 		/* if the endp linked to the init sf is re-added with a != ID */
@@ -1019,11 +1032,15 @@ static int mptcp_nl_add_subflow_or_signal_addr(struct net *net,
 		mpc_addr.port = 0; /* entries for ID0 don't have a port */
 
 		lock_sock(sk);
+		if (mptcp_pm_nl_too_early(msk))
+			goto unlock;
+
 		spin_lock_bh(&msk->pm.lock);
 		if (mptcp_addresses_equal(addr, &mpc_addr, addr->port))
 			msk->mpc_endpoint_id = addr->id;
 		mptcp_pm_create_subflow_or_signal_addr(msk);
 		spin_unlock_bh(&msk->pm.lock);
+unlock:
 		release_sock(sk);
 
 next:
