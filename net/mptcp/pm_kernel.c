@@ -699,6 +699,10 @@ static void mptcp_pm_nl_add_addr_received(struct mptcp_sock *msk)
 	mptcp_pm_addr_send_ack(msk);
 	mptcp_mpc_endpoint_setup(msk);
 
+	/* No subflows can be created: don't mark endpoints as used */
+	if (!mptcp_is_fully_established(sk))
+		return;
+
 	if (has_subflow_daddr(msk, &remote))
 		return;
 
@@ -1633,8 +1637,13 @@ void __mptcp_pm_kernel_worker(struct mptcp_sock *msk)
 	struct mptcp_pm_data *pm = &msk->pm;
 
 	if (pm->status & BIT(MPTCP_PM_ADD_ADDR_RECEIVED)) {
-		pm->status &= ~BIT(MPTCP_PM_ADD_ADDR_RECEIVED);
-		mptcp_pm_nl_add_addr_received(msk);
+		if (READ_ONCE(msk->fully_established)) {
+			pm->status &= ~BIT(MPTCP_PM_ADD_ADDR_RECEIVED);
+			mptcp_pm_nl_add_addr_received(msk);
+		} else {
+			/* No subflows possible yet: once fully established */
+			WRITE_ONCE(pm->work_pending, true);
+		}
 	}
 	if (pm->status & BIT(MPTCP_PM_ESTABLISHED)) {
 		pm->status &= ~BIT(MPTCP_PM_ESTABLISHED);
