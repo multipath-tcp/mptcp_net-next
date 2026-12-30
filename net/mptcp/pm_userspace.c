@@ -27,6 +27,11 @@ void mptcp_userspace_pm_free_local_addr_list(struct mptcp_sock *msk)
 	}
 }
 
+static bool is_init_id0(struct mptcp_pm_addr_entry *entry)
+{
+	return entry->addr.id == 0 && entry->addr.port == 0;
+}
+
 static struct mptcp_pm_addr_entry *
 mptcp_userspace_pm_lookup_addr(struct mptcp_sock *msk,
 			       const struct mptcp_addr_info *addr)
@@ -134,6 +139,10 @@ static int mptcp_userspace_pm_delete_local_addr(struct mptcp_sock *msk,
 	entry = mptcp_userspace_pm_lookup_addr(msk, &addr->addr);
 	if (!entry)
 		return -EINVAL;
+
+	/* Linked to the initial subflow: only removed with RM_ADDR */
+	if (is_init_id0(entry))
+		return 0;
 
 	/* TODO: a refcount is needed because the entry can
 	 * be used multiple times (e.g. fullmesh mode).
@@ -415,6 +424,14 @@ int mptcp_pm_nl_subflow_create_doit(struct sk_buff *skb, struct genl_info *info)
 		goto create_err;
 	}
 
+	local.addr = entry.addr;
+	local.flags = entry.flags;
+	local.ifindex = entry.ifindex;
+
+	/* The ID0 entry has no port: this one is only for the new subflow */
+	if (!entry.addr.id)
+		entry.addr.port = 0;
+
 	lock_sock(sk);
 
 	spin_lock_bh(&msk->pm.lock);
@@ -434,10 +451,6 @@ int mptcp_pm_nl_subflow_create_doit(struct sk_buff *skb, struct genl_info *info)
 				    "did not match address and id");
 		goto release_sock;
 	}
-
-	local.addr = entry.addr;
-	local.flags = entry.flags;
-	local.ifindex = entry.ifindex;
 
 	err = __mptcp_subflow_connect(sk, &local, &addr_r);
 	if (err) {
@@ -714,6 +727,33 @@ int mptcp_userspace_pm_get_addr(u8 id, struct mptcp_pm_addr_entry *addr,
 
 	sock_put(sk);
 	return ret;
+}
+
+/* Add the initial local address (ID0) to the local list: easier that way */
+void mptcp_pm_userspace_add_id0(struct mptcp_sock *msk, const struct sock *ssk)
+{
+	struct mptcp_pm_addr_entry *entry;
+
+	spin_lock_bh(&msk->pm.lock);
+
+	/* The userspace daemon might have already added an ID0 entry */
+	if (mptcp_userspace_pm_lookup_addr_by_id(msk, 0))
+		goto out;
+
+	/* Fine not to handle the ID0 case in memory pressure */
+	entry = sock_kmalloc((struct sock *)msk, sizeof(*entry), GFP_ATOMIC);
+	if (!entry)
+		goto out;
+
+	memset(entry, 0, sizeof(*entry));
+	mptcp_local_address((struct sock_common *)ssk, &entry->addr);
+	entry->addr.port = 0; /* msk port */
+
+	/* The initial address ID doesn't increment local_addr_used */
+	list_add_tail_rcu(&entry->list, &msk->pm.userspace_pm_local_addr_list);
+
+out:
+	spin_unlock_bh(&msk->pm.lock);
 }
 
 static struct mptcp_pm_ops mptcp_pm_userspace = {
