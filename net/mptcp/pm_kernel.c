@@ -1020,11 +1020,20 @@ static bool mptcp_pm_nl_lock_sock(struct mptcp_sock *msk)
 	struct sock *sk = (struct sock *)msk;
 	u32 token = READ_ONCE(msk->token);
 
-	if (!mptcp_pm_is_kernel(msk))
+	if (!mptcp_pm_is_kernel(msk) || __mptcp_check_fallback(msk))
+		return false;
+
+	/* The endpoints will already be looked at once fully established: the
+	 * barrier pairs with the implied one in schedule_work()
+	 */
+	smp_mb();
+	if (!READ_ONCE(msk->fully_established) &&
+	    READ_ONCE(msk->pm.work_pending))
 		return false;
 
 	lock_sock(sk);
-	if (token && token == msk->token && mptcp_pm_is_kernel(msk))
+	if (token && token == msk->token && mptcp_pm_is_kernel(msk) &&
+	    !mptcp_pm_nl_too_early(msk))
 		return true;
 
 	release_sock(sk);
@@ -1041,22 +1050,18 @@ static int mptcp_nl_add_subflow_or_signal_addr(struct net *net,
 		struct sock *sk = (struct sock *)msk;
 		struct mptcp_addr_info mpc_addr;
 
-		if (__mptcp_check_fallback(msk) || !mptcp_pm_nl_lock_sock(msk))
+		if (!mptcp_pm_nl_lock_sock(msk))
 			goto next;
 
 		/* if the endp linked to the init sf is re-added with a != ID */
 		mptcp_local_address((struct sock_common *)msk, &mpc_addr);
 		mpc_addr.port = 0; /* entries for ID0 don't have a port */
 
-		if (mptcp_pm_nl_too_early(msk))
-			goto unlock;
-
 		spin_lock_bh(&msk->pm.lock);
 		if (mptcp_addresses_equal(addr, &mpc_addr, addr->port))
 			msk->mpc_endpoint_id = addr->id;
 		mptcp_pm_create_subflow_or_signal_addr(msk);
 		spin_unlock_bh(&msk->pm.lock);
-unlock:
 		release_sock(sk);
 
 next:
