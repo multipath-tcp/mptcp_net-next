@@ -127,22 +127,24 @@ void mptcp_sched_init(void)
 	mptcp_register_scheduler(&mptcp_sched_default);
 }
 
-int mptcp_init_sched(struct mptcp_sock *msk,
-		     struct mptcp_sched_ops *sched)
+void mptcp_init_sched(struct mptcp_sock *msk,
+		      struct mptcp_sched_ops *sched)
 {
 	if (!sched)
 		sched = &mptcp_sched_default;
 
-	if (!bpf_try_module_get(sched, sched->owner))
-		return -EBUSY;
+	if (!bpf_try_module_get(sched, sched->owner)) {
+		pr_warn_ratelimited("sched %s fails, fallback to default sched\n",
+				    sched->name);
+		sched = &mptcp_sched_default;
+		bpf_try_module_get(sched, sched->owner);
+	}
 
 	msk->sched = sched;
 	if (msk->sched->init)
 		msk->sched->init(msk);
 
 	pr_debug("sched=%s\n", msk->sched->name);
-
-	return 0;
 }
 
 void mptcp_release_sched(struct mptcp_sock *msk)
