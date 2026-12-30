@@ -101,6 +101,18 @@ static bool mptcp_can_accept_new_subflow(const struct mptcp_sock *msk)
 		 READ_ONCE(msk->pm.accept_subflow));
 }
 
+/* The limits might be reached: checked at the end of the 3WHS, e.g. another
+ * subflow being replaced by this new one might not be closed yet.
+ */
+static bool mptcp_subflows_allowed(const struct mptcp_sock *msk)
+{
+	if (!mptcp_is_fully_established((void *)msk))
+		return false;
+
+	return mptcp_pm_is_userspace(msk) ? mptcp_userspace_pm_active(msk) :
+					    mptcp_pm_get_limit_extra_subflows(msk);
+}
+
 /* validate received token and create truncated hmac and nonce for SYN-ACK */
 static void subflow_req_create_thmac(struct mptcp_subflow_request_sock *subflow_req)
 {
@@ -261,6 +273,12 @@ again:
 			return -EPERM;
 		}
 
+		if (!mptcp_subflows_allowed(subflow_req->msk)) {
+			SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_MPJOINDISALLOWED);
+			subflow_add_reset_reason(skb, MPTCP_RST_EPROHIBIT);
+			return -EPERM;
+		}
+
 		if (subflow_use_different_sport(subflow_req->msk, sk_listener)) {
 			pr_debug("syn inet_sport=%d %d\n",
 				 ntohs(inet_sk(sk_listener)->inet_sport),
@@ -286,15 +304,8 @@ again:
 
 		subflow_req_create_thmac(subflow_req);
 
-		if (unlikely(req->syncookie)) {
-			if (!mptcp_can_accept_new_subflow(subflow_req->msk)) {
-				SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_JOINREJECTED);
-				subflow_add_reset_reason(skb, MPTCP_RST_EPROHIBIT);
-				return -EPERM;
-			}
-
+		if (unlikely(req->syncookie))
 			subflow_init_req_cookie_join_save(subflow_req, skb);
-		}
 
 		pr_debug("token=%u, remote_nonce=%u msk=%p\n", subflow_req->token,
 			 subflow_req->remote_nonce, subflow_req->msk);
