@@ -1317,7 +1317,8 @@ static inline void mptcp_pm_close_subflow(struct mptcp_sock *msk)
 static inline bool mptcp_pm_add_addr_c_flag_case(struct mptcp_sock *msk)
 {
 	return READ_ONCE(msk->pm.remote_deny_join_id0) &&
-	       msk->pm.local_addr_used == 0 &&
+	       (msk->pm.local_addr_used == 0 ||
+		msk->pm.add_addr_accepted == 0) &&
 	       mptcp_pm_get_limit_add_addr_accepted(msk) == 0 &&
 	       msk->pm.extra_subflows < mptcp_pm_get_limit_extra_subflows(msk);
 }

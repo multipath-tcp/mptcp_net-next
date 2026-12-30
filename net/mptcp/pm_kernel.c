@@ -502,12 +502,10 @@ fill_local_addresses_vec_fullmesh(struct mptcp_sock *msk,
 		is_id0 = local->addr.id == msk->mpc_endpoint_id;
 
 		if (c_flag_case &&
-		    (entry->flags & MPTCP_PM_ADDR_FLAG_SUBFLOW)) {
-			__clear_bit(local->addr.id, msk->pm.id_avail_bitmap);
-
-			if (!is_id0)
-				msk->pm.local_addr_used++;
-		}
+		    (entry->flags & MPTCP_PM_ADDR_FLAG_SUBFLOW) &&
+		    __test_and_clear_bit(local->addr.id,
+					 msk->pm.id_avail_bitmap) && !is_id0)
+			msk->pm.local_addr_used++;
 
 		/* Special case for ID0: set the correct ID */
 		if (is_id0)
@@ -595,27 +593,31 @@ fill_local_addresses_vec_c_flag(struct mptcp_sock *msk,
 {
 	u8 limit_extra_subflows = mptcp_pm_get_limit_extra_subflows(msk);
 	struct pm_nl_pernet *pernet = pm_nl_get_pernet_from_msk(msk);
-	u8 endp_subflow_max = mptcp_pm_get_endp_subflow_max(msk);
 	struct sock *sk = (struct sock *)msk;
+	struct mptcp_pm_addr_entry *entry;
 	struct mptcp_pm_local *local;
 	int i = 0;
 
-	while (msk->pm.local_addr_used < endp_subflow_max) {
+	rcu_read_lock();
+	list_for_each_entry_rcu(entry, &pernet->endp_list, list) {
+		bool is_id0 = entry->addr.id == msk->mpc_endpoint_id;
+
+		if (!(entry->flags & MPTCP_PM_ADDR_FLAG_SUBFLOW))
+			continue;
+
+		/* Already marked as used if announced: also a 'signal' endp */
+		if (__test_and_clear_bit(entry->addr.id,
+					 msk->pm.id_avail_bitmap) && !is_id0)
+			msk->pm.local_addr_used++;
+
+		if (is_id0 ||
+		    !mptcp_pm_addr_families_match(sk, &entry->addr, remote))
+			continue;
+
 		local = &locals[i];
-
-		if (!select_local_address(pernet, msk, local))
-			break;
-
-		__clear_bit(local->addr.id, msk->pm.id_avail_bitmap);
-
-		if (local->addr.id == msk->mpc_endpoint_id)
-			continue;
-
-		/* Increment before checking families, similar to non C-flag */
-		msk->pm.local_addr_used++;
-
-		if (!mptcp_pm_addr_families_match(sk, &local->addr, remote))
-			continue;
+		local->addr = entry->addr;
+		local->flags = entry->flags;
+		local->ifindex = entry->ifindex;
 
 		msk->pm.extra_subflows++;
 		i++;
@@ -624,6 +626,7 @@ fill_local_addresses_vec_c_flag(struct mptcp_sock *msk,
 		    i == locals_size)
 			break;
 	}
+	rcu_read_unlock();
 
 	return i;
 }
