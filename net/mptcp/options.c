@@ -1267,6 +1267,7 @@ static bool mptcp_over_limit(struct sock *sk, struct sock *ssk,
 
 	/* Plain TCP (fallback) and skb is dropped before the TCP recv queue. */
 	NET_INC_STATS(sock_net(sk), LINUX_MIB_TCPRCVQDROP);
+	sk->sk_data_ready(sk);
 
 	return true;
 }

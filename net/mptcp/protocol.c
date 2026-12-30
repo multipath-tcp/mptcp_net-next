@@ -490,6 +490,7 @@ static bool __mptcp_move_skb(struct sock *sk, struct sk_buff *skb)
 insert:
 		if (!mptcp_try_rmem_schedule(sk, skb)) {
 			MPTCP_INC_STATS(sock_net(sk), MPTCP_MIB_RCVPRUNED);
+			sk->sk_data_ready(sk);
 			mptcp_drop(sk, skb);
 			return false;
 		}
