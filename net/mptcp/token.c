@@ -127,7 +127,7 @@ int mptcp_token_new_request(struct request_sock *req)
 	}
 
 	hlist_nulls_add_head_rcu(&subflow_req->token_node, &bucket->req_chain);
-	bucket->chain_len++;
+	WRITE_ONCE(bucket->chain_len, bucket->chain_len + 1);
 	spin_unlock_bh(&bucket->lock);
 	return 0;
 }
@@ -174,7 +174,7 @@ again:
 
 	WRITE_ONCE(msk->token, subflow->token);
 	__sk_nulls_add_node_rcu((struct sock *)msk, &bucket->msk_chain);
-	bucket->chain_len++;
+	WRITE_ONCE(bucket->chain_len, bucket->chain_len + 1);
 	spin_unlock_bh(&bucket->lock);
 	sock_prot_inuse_add(sock_net(sk), sk->sk_prot, 1);
 	return 0;
@@ -256,16 +256,27 @@ unlock:
 	return ret;
 }
 
-bool mptcp_token_exists(u32 token)
+/**
+ * mptcp_token_busy - check if a token is not available for a new connection
+ * @token: token to check, not added yet: with SYN cookies
+ *
+ * Nothing is reserved: this token can still be refused later on by
+ * mptcp_token_new_request(), which also checks the pending requests.
+ *
+ * Return: true if this token is already used, or if its bucket is full.
+ */
+bool mptcp_token_busy(u32 token)
 {
 	struct hlist_nulls_node *pos;
 	struct token_bucket *bucket;
 	struct mptcp_sock *msk;
 	struct sock *sk;
 
-	rcu_read_lock();
 	bucket = token_bucket(token);
+	if (!token || READ_ONCE(bucket->chain_len) >= TOKEN_MAX_CHAIN_LEN)
+		return true;
 
+	rcu_read_lock();
 again:
 	sk_nulls_for_each_rcu(sk, pos, &bucket->msk_chain) {
 		msk = mptcp_sk(sk);
@@ -415,7 +426,7 @@ void mptcp_token_destroy_request(struct request_sock *req)
 	pos = __token_lookup_req(bucket, subflow_req->token);
 	if (pos == subflow_req) {
 		hlist_nulls_del_init_rcu(&pos->token_node);
-		bucket->chain_len--;
+		WRITE_ONCE(bucket->chain_len, bucket->chain_len - 1);
 	}
 
 unlock:
@@ -443,7 +454,7 @@ void mptcp_token_destroy(struct mptcp_sock *msk)
 	pos = __token_lookup_msk(bucket, msk->token);
 	if (!WARN_ON_ONCE(pos != msk)) {
 		__sk_nulls_del_node_init_rcu((struct sock *)pos);
-		bucket->chain_len--;
+		WRITE_ONCE(bucket->chain_len, bucket->chain_len - 1);
 	}
 	spin_unlock_bh(&bucket->lock);
 	WRITE_ONCE(msk->token, 0);
