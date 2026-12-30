@@ -1122,6 +1122,8 @@ void mptcp_data_ready(struct sock *sk, struct sock *ssk)
 
 static void mptcp_subflow_joined(struct mptcp_sock *msk, struct sock *ssk)
 {
+	int rcvbuf = READ_ONCE(((struct sock *)msk)->sk_rcvbuf);
+
 	/* some data can already be mapped if the join has been deferred */
 	if (!mptcp_subflow_ctx(ssk)->map_valid)
 		mptcp_subflow_ctx(ssk)->map_seq = READ_ONCE(msk->ack_seq);
@@ -1129,6 +1131,12 @@ static void mptcp_subflow_joined(struct mptcp_sock *msk, struct sock *ssk)
 	/* an active join is added once fully established, see options.c */
 	if (!mptcp_subflow_ctx(ssk)->request_join)
 		set_bit(MPTCP_JOINED, &msk->flags);
+	/* else, not updated until the msk rcvbuf grows again */
+	if (rcvbuf > ssk->sk_rcvbuf &&
+	    !(ssk->sk_userlocks & SOCK_RCVBUF_LOCK)) {
+		WRITE_ONCE(ssk->sk_rcvbuf, rcvbuf);
+		tcp_set_rcvbuf(ssk, rcvbuf);
+	}
 	mptcp_event(MPTCP_EVENT_SUB_ESTABLISHED, msk, ssk, GFP_ATOMIC);
 }
 
