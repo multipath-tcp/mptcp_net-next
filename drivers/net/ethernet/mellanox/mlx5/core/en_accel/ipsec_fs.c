@@ -2115,6 +2115,12 @@ static int rx_add_rule(struct mlx5e_ipsec_sa_entry *sa_entry)
 
 		flow_act.action |= MLX5_FLOW_CONTEXT_ACTION_FWD_DEST |
 				   MLX5_FLOW_CONTEXT_ACTION_COUNT;
+		if (rx != ipsec->rx_esw) {
+			spec->flow_context.flags |= FLOW_CONTEXT_HAS_TAG;
+			spec->flow_context.flow_tag =
+				FIELD_PREP(MLX5E_ACCEL_FLOW_TAG_PROTO_MASK,
+					   MLX5E_ACCEL_FLOW_TAG_PROTO_IPSEC);
+		}
 		dest[0].type = MLX5_FLOW_DESTINATION_TYPE_FLOW_TABLE;
 		dest[0].ft = rx->ft.status;
 		dest[1].type = MLX5_FLOW_DESTINATION_TYPE_COUNTER;
