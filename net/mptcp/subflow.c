@@ -158,7 +158,7 @@ static void subflow_init_req(struct request_sock *req, const struct sock *sk_lis
 
 static bool subflow_use_different_sport(struct mptcp_sock *msk, const struct sock *sk)
 {
-	return inet_sk(sk)->inet_sport != inet_sk((struct sock *)msk)->inet_sport;
+	return sk->sk_num != ((struct sock *)msk)->sk_num;
 }
 
 static void subflow_add_reset_reason(struct sk_buff *skb, u8 reason)
@@ -269,13 +269,13 @@ again:
 			return -EPERM;
 		}
 
-		if (subflow_use_different_sport(subflow_req->msk, sk_listener)) {
+		if (subflow_use_different_sport(subflow_req->msk, req_to_sk(req))) {
 			int local_id;
 
 			pr_debug("syn inet_sport=%d %d\n",
-				 ntohs(inet_sk(sk_listener)->inet_sport),
+				 inet_rsk(req)->ir_num,
 				 ntohs(inet_sk((struct sock *)subflow_req->msk)->inet_sport));
-			local_id = mptcp_pm_announced_get_id(subflow_req->msk, sk_listener);
+			local_id = mptcp_pm_announced_get_id(subflow_req->msk, req_to_sk(req));
 			if (local_id < 0) {
 				SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_MISMATCHPORTSYNRX);
 				subflow_add_reset_reason(skb, MPTCP_RST_EPROHIBIT);
@@ -1022,11 +1022,11 @@ create_child:
 			WRITE_ONCE(subflow_req->msk, NULL);
 			ctx->conn = (struct sock *)owner;
 
-			if (subflow_use_different_sport(owner, sk)) {
+			if (subflow_use_different_sport(owner, child)) {
 				pr_debug("ack inet_sport=%d %d\n",
-					 ntohs(inet_sk(sk)->inet_sport),
+					 ntohs(inet_sk(child)->inet_sport),
 					 ntohs(inet_sk((struct sock *)owner)->inet_sport));
-				if (mptcp_pm_announced_get_id(owner, sk) < 0) {
+				if (mptcp_pm_announced_get_id(owner, child) < 0) {
 					SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_MISMATCHPORTACKRX);
 					subflow_add_reset_reason(skb, MPTCP_RST_EPROHIBIT);
 					goto dispose_child;
