@@ -308,7 +308,6 @@ int mptcp_subflow_init_cookie_req(struct request_sock *req,
 	struct mptcp_subflow_request_sock *subflow_req = mptcp_subflow_rsk(req);
 	struct mptcp_options_received mp_opt;
 	bool opt_mp_capable, opt_mp_join;
-	int err;
 
 	subflow_init_req(req, sk_listener);
 	mptcp_get_options(skb, &mp_opt);
@@ -325,9 +324,11 @@ int mptcp_subflow_init_cookie_req(struct request_sock *req,
 			return -EINVAL;
 
 		subflow_req->local_key = mp_opt.rcvr_key;
-		err = mptcp_token_new_request(req);
-		if (err)
-			return err;
+		/* Token not available since the SYN+ACK: fall back to TCP */
+		if (mptcp_token_new_request(req)) {
+			SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_TOKENFALLBACKINIT);
+			return 0;
+		}
 
 		subflow_req->mp_capable = 1;
 		subflow_req->ssn_offset = TCP_SKB_CB(skb)->seq - 1;
