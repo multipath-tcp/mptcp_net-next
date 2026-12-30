@@ -18,6 +18,7 @@
 #include <net/inet_common.h>
 #include <net/inet_hashtables.h>
 #include <net/protocol.h>
+#include <net/proto_memory.h>
 #include <net/tcp_states.h>
 #if IS_ENABLED(CONFIG_MPTCP_IPV6)
 #include <net/transp_v6.h>
@@ -214,7 +215,8 @@ static bool mptcp_ooo_try_coalesce(struct mptcp_sock *msk, struct sk_buff *to,
 
 /* "inspired" by tcp_rcvbuf_grow(), main difference:
  * - mptcp does not maintain a msk-level window clamp
- * - returns true when  the receive buffer is actually updated
+ * - returns true when the subflows have to follow along, also if the receive
+ *   buffer is already big enough: it might have been raised for small skbs
  */
 static bool mptcp_rcvbuf_grow(struct sock *sk, u32 newval)
 {
@@ -240,11 +242,9 @@ static bool mptcp_rcvbuf_grow(struct sock *sk, u32 newval)
 	cap = READ_ONCE(net->ipv4.sysctl_tcp_rmem[2]);
 
 	rcvbuf = min_t(u32, mptcp_space_from_win(sk, rcvwin), cap);
-	if (rcvbuf > sk->sk_rcvbuf) {
+	if (rcvbuf > sk->sk_rcvbuf)
 		WRITE_ONCE(sk->sk_rcvbuf, rcvbuf);
-		return true;
-	}
-	return false;
+	return true;
 }
 
 /* "Inspired" from the TCP version; main difference: stop as soon as the MPTCP
@@ -297,9 +297,26 @@ static bool mptcp_can_ingest(const struct sock *sk)
 	       __mptcp_check_fallback(mptcp_sk(sk));
 }
 
+/* "Inspired" by tcp_clamp_window(): avoid dropping data already acked by TCP */
+static void mptcp_clamp_window(struct sock *sk)
+{
+	int rmem = min(sk_rmem_alloc_get(sk),
+		       READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_rmem[2]));
+
+	if (sk->sk_rcvbuf < rmem &&
+	    !(sk->sk_userlocks & SOCK_RCVBUF_LOCK) &&
+	    !tcp_under_memory_pressure(sk) &&
+	    sk_memory_allocated(sk) < sk_prot_mem_limits(sk, 0))
+		WRITE_ONCE(sk->sk_rcvbuf, rmem);
+}
+
 static bool mptcp_try_rmem_schedule(struct sock *sk, const struct sk_buff *skb)
 {
 	if (!mptcp_can_ingest(sk)) {
+		mptcp_clamp_window(sk);
+		if (mptcp_can_ingest(sk))
+			return true;
+
 		mptcp_prune_ofo_queue(sk, skb);
 		return mptcp_can_ingest(sk);
 	}
