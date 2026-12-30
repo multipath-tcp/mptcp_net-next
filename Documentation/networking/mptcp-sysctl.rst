@@ -136,6 +136,11 @@ scheduler - STRING
 	Support for selection of different schedulers. This is a per-namespace
 	sysctl.
 
+	The selected scheduler is pinned by the network namespace. Unregistering
+	or replacing a BPF scheduler with the same name does not affect new
+	sockets until the sysctl is successfully rewritten or the namespace is
+	destroyed.
+
 	Default: "default"
 
 stale_loss_cnt - INTEGER
