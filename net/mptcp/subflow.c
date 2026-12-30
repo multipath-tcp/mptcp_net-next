@@ -121,22 +121,12 @@ static struct mptcp_sock *subflow_token_join_request(struct request_sock *req)
 {
 	struct mptcp_subflow_request_sock *subflow_req = mptcp_subflow_rsk(req);
 	struct mptcp_sock *msk;
-	int local_id;
 
 	msk = mptcp_token_get_sock(sock_net(req_to_sk(req)), subflow_req->token);
 	if (!msk) {
 		SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_JOINNOTOKEN);
 		return NULL;
 	}
-
-	local_id = mptcp_pm_get_local_id(msk, (struct sock_common *)req);
-	if (local_id < 0) {
-		SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_MPJOINNOIDFOUND);
-		sock_put((struct sock *)msk);
-		return NULL;
-	}
-	subflow_req->local_id = local_id;
-	subflow_req->request_bkup = mptcp_pm_is_backup(msk, (struct sock_common *)req);
 
 	return msk;
 }
@@ -255,6 +245,8 @@ again:
 			SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_TOKENFALLBACKINIT);
 
 	} else if (opt_mp_join && listener->request_mptcp) {
+		int local_id;
+
 		subflow_req->ssn_offset = TCP_SKB_CB(skb)->seq;
 		subflow_req->mp_join = 1;
 		subflow_req->backup = mp_opt.backup;
@@ -280,6 +272,17 @@ again:
 			}
 			SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_JOINPORTSYNRX);
 		}
+
+		local_id = mptcp_pm_get_local_id(subflow_req->msk,
+						 (struct sock_common *)req);
+		if (local_id < 0) {
+			SUBFLOW_REQ_INC_STATS(req, MPTCP_MIB_MPJOINNOIDFOUND);
+			subflow_add_reset_reason(skb, MPTCP_RST_EMPTCP);
+			return -EPERM;
+		}
+		subflow_req->local_id = local_id;
+		subflow_req->request_bkup = mptcp_pm_is_backup(subflow_req->msk,
+							       (struct sock_common *)req);
 
 		subflow_req_create_thmac(subflow_req);
 
@@ -2226,9 +2229,7 @@ static void subflow_ulp_clone(const struct request_sock *req,
 		WRITE_ONCE(new_ctx->remote_id, subflow_req->remote_id);
 		new_ctx->token = subflow_req->token;
 
-		/* the subflow req id is valid, fetched via subflow_check_req()
-		 * and subflow_token_join_request()
-		 */
+		/* the subflow req id is valid, set by subflow_check_req() */
 		subflow_set_local_id(new_ctx, subflow_req->local_id);
 	}
 }
