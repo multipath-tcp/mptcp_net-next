@@ -1835,18 +1835,8 @@ static void mptcp_push_release(struct sock *ssk, struct mptcp_sendmsg_info *info
 	release_sock(ssk);
 }
 
-static void mptcp_update_post_push(struct mptcp_sock *msk,
-				   struct mptcp_data_frag *dfrag,
-				   u32 sent)
+static void mptcp_update_snd_nxt(struct mptcp_sock *msk, u64 snd_nxt_new)
 {
-	u64 snd_nxt_new = dfrag->data_seq;
-
-	dfrag->already_sent += sent;
-
-	msk->snd_burst -= sent;
-
-	snd_nxt_new += dfrag->already_sent;
-
 	/* snd_nxt_new can be smaller than snd_nxt in case mptcp
 	 * is recovering after a failover. In that event, this re-sends
 	 * old segments.
@@ -1860,6 +1850,17 @@ static void mptcp_update_post_push(struct mptcp_sock *msk,
 		msk->bytes_sent += snd_nxt_new - msk->snd_nxt;
 		WRITE_ONCE(msk->snd_nxt, snd_nxt_new);
 	}
+}
+
+static void mptcp_update_post_push(struct mptcp_sock *msk,
+				   struct mptcp_data_frag *dfrag,
+				   u32 sent)
+{
+	dfrag->already_sent += sent;
+
+	msk->snd_burst -= sent;
+
+	mptcp_update_snd_nxt(msk, dfrag->data_seq + dfrag->already_sent);
 }
 
 void mptcp_check_and_set_pending(struct sock *sk)
@@ -3195,7 +3196,9 @@ static int __mptcp_push_retrans(struct sock *sk, struct mptcp_data_frag *dfrag,
 
 			lock_sock(ssk);
 
-			/* limit retransmission to the bytes already sent on some subflows */
+			/* limit retransmission to the bytes already sent on
+			 * some subflows, or to a whole fragment with csum
+			 */
 			info.sent = offset;
 			info.limit = READ_ONCE(msk->csum_enabled) ? dfrag->data_len :
 								    dfrag->already_sent;
@@ -3225,6 +3228,9 @@ static int __mptcp_push_retrans(struct sock *sk, struct mptcp_data_frag *dfrag,
 			}
 			if (copied) {
 				len = max(copied, len);
+				/* with csum, new data can be sent and acked */
+				mptcp_update_snd_nxt(msk, dfrag->data_seq +
+							  info.sent);
 				tcp_push(ssk, 0, info.mss_now, tcp_sk(ssk)->nonagle,
 					 info.size_goal);
 				msk->allow_infinite_fallback = false;
@@ -3242,8 +3248,8 @@ static void __mptcp_retrans(struct sock *sk)
 	struct mptcp_sock *msk = mptcp_sk(sk);
 	struct mptcp_subflow_context *subflow;
 	struct mptcp_data_frag *dfrag;
-	u64 retrans_seq, sent_seq;
 	bool need_retrans;
+	u64 retrans_seq;
 	int err, len;
 
 	mptcp_pm_chk_stale(msk);
@@ -3257,6 +3263,7 @@ static void __mptcp_retrans(struct sock *sk)
 	mptcp_data_unlock(sk);
 
 	for (;;) {
+		u64 snd_nxt = msk->snd_nxt;
 		bool already_acked;
 
 		err = mptcp_sched_get_retrans(msk);
@@ -3275,14 +3282,10 @@ static void __mptcp_retrans(struct sock *sk)
 			goto clear_scheduled;
 
 		retrans_seq += len;
-		msk->bytes_retrans += len;
+		/* With csum enabled, retransmission can send new data. */
+		msk->bytes_retrans += len - (msk->snd_nxt - snd_nxt);
 		dfrag->already_sent = max_t(u16, dfrag->already_sent,
 					    retrans_seq - dfrag->data_seq);
-
-		/* With csum enabled, retransmission can send new data. */
-		sent_seq = dfrag->already_sent + dfrag->data_seq;
-		if (after64(sent_seq, msk->snd_nxt))
-			WRITE_ONCE(msk->snd_nxt, sent_seq);
 		if (dfrag == msk->first_pending &&
 		    dfrag->already_sent == dfrag->data_len)
 			msk->first_pending = mptcp_send_next(sk);
