@@ -124,6 +124,10 @@ bool mptcp_pm_has_subflow_saddr(const struct mptcp_sock *msk,
 	mptcp_for_each_subflow(msk, subflow) {
 		skc = (struct sock_common *)mptcp_subflow_tcp_sock(subflow);
 
+		/* The initial subflow stays in the list once closed */
+		if (inet_sk_state_load((struct sock *)skc) == TCP_CLOSE)
+			continue;
+
 		mptcp_local_address(skc, &cur);
 		if (mptcp_addresses_equal(&cur, saddr, saddr->port))
 			return true;
