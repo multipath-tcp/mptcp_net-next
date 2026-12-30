@@ -297,16 +297,24 @@ static bool mptcp_can_ingest(const struct sock *sk)
 	       __mptcp_check_fallback(mptcp_sk(sk));
 }
 
+static int mptcp_max_rcvbuf(const struct sock *sk)
+{
+	int rcvbuf = READ_ONCE(sk->sk_rcvbuf);
+
+	if (READ_ONCE(sk->sk_userlocks) & SOCK_RCVBUF_LOCK ||
+	    tcp_under_memory_pressure(sk) ||
+	    sk_memory_allocated(sk) >= sk_prot_mem_limits(sk, 0))
+		return rcvbuf;
+
+	return max(rcvbuf, READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_rmem[2]));
+}
+
 /* "Inspired" by tcp_clamp_window(): avoid dropping data already acked by TCP */
 static void mptcp_clamp_window(struct sock *sk)
 {
-	int rmem = min(sk_rmem_alloc_get(sk),
-		       READ_ONCE(sock_net(sk)->ipv4.sysctl_tcp_rmem[2]));
+	int rmem = min(sk_rmem_alloc_get(sk), mptcp_max_rcvbuf(sk));
 
-	if (sk->sk_rcvbuf < rmem &&
-	    !(sk->sk_userlocks & SOCK_RCVBUF_LOCK) &&
-	    !tcp_under_memory_pressure(sk) &&
-	    sk_memory_allocated(sk) < sk_prot_mem_limits(sk, 0))
+	if (sk->sk_rcvbuf < rmem)
 		WRITE_ONCE(sk->sk_rcvbuf, rmem);
 }
 
@@ -791,7 +799,8 @@ static void __mptcp_add_backlog(struct sock *sk,
 	limit = READ_ONCE(sk->sk_rcvbuf);
 	limit += (limit >> 1) + 64 * 1024;
 	limit = min_t(u64, limit, UINT_MAX);
-	if (msk->backlog_len > limit && !__mptcp_check_fallback(msk)) {
+	if (msk->backlog_len > limit && !__mptcp_check_fallback(msk) &&
+	    msk->backlog_len > mptcp_max_rcvbuf(sk)) {
 		__MPTCP_INC_STATS(sock_net(sk), MPTCP_MIB_BACKLOGDROP);
 		kfree_skb_reason(skb, SKB_DROP_REASON_SOCKET_BACKLOG);
 		return;
