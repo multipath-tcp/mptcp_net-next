@@ -16,7 +16,6 @@ struct mptcp_pm_add_addr {
 	struct list_head	list;
 	struct mptcp_addr_info	addr;
 	u8			retrans_times;
-	bool			timer_done;
 	struct timer_list	timer;
 	struct mptcp_sock	*sock;
 	struct rcu_head		rcu;
@@ -427,9 +426,6 @@ static void mptcp_pm_add_addr_timer(struct timer_list *timer)
 out:
 	if (timeout)
 		sk_reset_timer(sk, timer, jiffies + timeout);
-	else
-		/* if sock_put calls sk_free: avoid waiting for this timer */
-		entry->timer_done = true;
 	bh_unlock_sock(sk);
 	sock_put(sk);
 }
@@ -466,7 +462,6 @@ bool mptcp_pm_announced_alloc(struct mptcp_sock *msk,
 	timer_setup(&add_entry->timer, mptcp_pm_add_addr_timer, 0);
 reset_timer:
 	add_entry->retrans_times = 0;
-	add_entry->timer_done = false;
 	timeout = mptcp_adjust_add_addr_timeout(msk);
 	if (timeout)
 		sk_reset_timer(sk, &add_entry->timer, jiffies + timeout);
@@ -487,8 +482,7 @@ static void mptcp_pm_free_announced_list(struct mptcp_sock *msk)
 	spin_unlock_bh(&msk->pm.lock);
 
 	list_for_each_entry_safe(entry, tmp, &free_list, list) {
-		if (!entry->timer_done)
-			sk_stop_timer_sync(sk, &entry->timer);
+		sk_stop_timer_sync(sk, &entry->timer);
 		kfree_rcu(entry, rcu);
 	}
 }
@@ -563,9 +557,11 @@ bool mptcp_pm_allow_new_subflow(struct mptcp_sock *msk)
 	if (mptcp_pm_is_userspace(msk)) {
 		if (mptcp_userspace_pm_active(msk)) {
 			spin_lock_bh(&pm->lock);
-			pm->extra_subflows++;
+			ret = pm->extra_subflows < MPTCP_PM_MAX_EXTRA_SUBFLOWS;
+			if (ret)
+				pm->extra_subflows++;
 			spin_unlock_bh(&pm->lock);
-			return true;
+			return ret;
 		}
 		return false;
 	}
@@ -668,12 +664,8 @@ void mptcp_pm_subflow_check_next(struct mptcp_sock *msk,
 
 	update_subflows = subflow->request_join || subflow->mp_join;
 	if (mptcp_pm_is_userspace(msk)) {
-		if (update_subflows) {
-			spin_lock_bh(&pm->lock);
-			if (!WARN_ON_ONCE(pm->extra_subflows == 0))
-				pm->extra_subflows--;
-			spin_unlock_bh(&pm->lock);
-		}
+		if (update_subflows)
+			mptcp_pm_close_subflow(msk);
 		return;
 	}
 
@@ -1203,6 +1195,7 @@ void mptcp_pm_data_reset(struct mptcp_sock *msk)
 	pm->rm_list_tx.nr = 0;
 	pm->rm_list_rx.nr = 0;
 	WRITE_ONCE(pm->pm_type, pm_type);
+	msk->mpc_endpoint_id = 0;
 
 	if (pm_type == MPTCP_PM_TYPE_KERNEL) {
 		bool subflows_allowed = !!mptcp_pm_get_limit_extra_subflows(msk);
