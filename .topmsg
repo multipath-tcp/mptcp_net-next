@@ -1,5 +1,5 @@
 From: Minghui Zhang <zhangminghui01@kylinos.cn>
-Subject: [PATCH] mptcp: reset sendmsg info when switching subflows
+Subject: [PATCH] mptcp: reset the MSS when switching subflows
 
 BPF schedulers (currently only in the MPTCP tree) can mark several
 subflows for one send; the in-kernel scheduler only picks one
