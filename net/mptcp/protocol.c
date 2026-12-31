@@ -2390,7 +2390,7 @@ static void mptcp_rcv_space_adjust(struct mptcp_sock *msk, int copied)
 	struct mptcp_subflow_context *subflow;
 	struct sock *sk = (struct sock *)msk;
 	u32 time, rtt_us;
-	int old_space;
+	int msk_space;
 	u64 mstamp;
 
 	msk_owned_by_me(msk);
@@ -2412,8 +2412,8 @@ static void mptcp_rcv_space_adjust(struct mptcp_sock *msk, int copied)
 
 	copied = msk->rcvq_space.copied;
 	copied -= mptcp_inq_hint(sk);
-	old_space = msk->rcvq_space.space;
-	if (copied <= old_space)
+	msk_space = msk->rcvq_space.space;
+	if (copied <= msk_space)
 		goto new_measure;
 
 	trace_mptcp_rcvbuf_grow(sk, time);
@@ -2434,7 +2434,7 @@ static void mptcp_rcv_space_adjust(struct mptcp_sock *msk, int copied)
 				/* Use the MPTCP estimate as @copied is
 				 * measured at the MPTCP level.
 				 */
-				tcp_sk(ssk)->rcvq_space.space = old_space;
+				tcp_sk(ssk)->rcvq_space.space = msk_space;
 				tcp_rcvbuf_grow(ssk, copied);
 			}
 			unlock_sock_fast(ssk, slow);
