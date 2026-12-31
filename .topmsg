@@ -1,2 +1,35 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/selftests-mptcp-diag-Wait-for-all-listeners
+From: Ricardo B. Marlière (SUSE) <ricardo@marliere.net>
+Subject: [PATCH] selftests: mptcp: diag: Wait for all listeners
+
+The "many listener sockets" check starts 100 mptcp_connect servers in the
+background and only waits for the last port to listen before counting the
+listening sockets. The servers are independent processes, so the earlier
+ones are not guaranteed to be listening when the last one is. On a loaded
+or low-CPU machine, ss then reports fewer than 100 sockets and both "many
+listener sockets" subtests fail, e.g.:
+
+  31 many listener sockets - mptcp      [FAIL] expected 100 found 88
+  32 many listener sockets - subflows   [FAIL] expected 100 found 98
+
+Commit f05d2283d111 ("selftests: mptcp: diag: avoid extra waiting")
+replaced a wait for each port with this wait for the last one, since
+listing all sockets once per port is slow enough on debug kernels for the
+listeners to reach their poll timeout.
+
+The "many msk socket present" check before it starts 100 servers the
+same way. A client whose server is not listening yet fails to connect
+and exits, so the expected number of msk sockets is never reached.
+
+Instead, in both places, count the listening TCP sockets with one ss
+call every 100 ms until all servers are listening, for at most 10
+seconds.
+
+The listener failure was reproduced in a VM with a single vCPU and CPU
+load, with 2 failures in 10 runs. With the script and three busy loops
+pinned to a single CPU, the old check failed 1 of 5 runs and the new one
+passed 15 of 15. The msk failure was not observed. With both changes,
+10 of 10 runs passed under the same load.
+
+Signed-off-by: Ricardo B. Marlière (SUSE) <ricardo@marliere.net>
+Fixes: f05d2283d111 ("selftests: mptcp: diag: avoid extra waiting")
+Reviewed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
