@@ -92,6 +92,18 @@ chk_listener_nr()
 	__chk_nr "ss -nlHtON $ns | wc -l" "$expected" "$msg - subflows"
 }
 
+# The servers start in the background, wait until all of them are listening.
+wait_listener_nr()
+{
+	local expected=$1
+	local i
+
+	for i in $(seq 100); do
+		[ "$(ss -nlHtON $ns | wc -l)" -ge "$expected" ] && return
+		sleep 0.1
+	done
+}
+
 wait_msk_nr()
 {
 	local condition="grep -c token:"
@@ -409,7 +421,7 @@ for I in $(seq 1 $NR_CLIENTS); do
 				./mptcp_connect -p $((I+10001)) -l -w 20 \
 					-t ${timeout_poll} 0.0.0.0 >/dev/null &
 done
-mptcp_lib_wait_local_port_listen $ns $((NR_CLIENTS + 10001))
+wait_listener_nr $NR_CLIENTS
 
 for I in $(seq 1 $NR_CLIENTS); do
 	echo "b" | \
@@ -433,7 +445,7 @@ for I in $(seq 1 $NR_SERVERS); do
 	ip netns exec $ns ./mptcp_connect -p $((I + 20001)) \
 		-t ${timeout_poll} -l 0.0.0.0 >/dev/null 2>&1 &
 done
-mptcp_lib_wait_local_port_listen $ns $((NR_SERVERS + 20001))
+wait_listener_nr $NR_SERVERS
 
 chk_listener_nr $NR_SERVERS "many listener sockets"
 
