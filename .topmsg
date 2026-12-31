@@ -1,2 +1,22 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-use-the-MPTCP-estimate-for-subflow-rcvbuf-growth
+From: Lin Lei <llleigoing@gmail.com>
+Subject: [PATCH] mptcp: use the MPTCP estimate for subflow rcvbuf growth
+
+MPTCP measures @copied across all subflows, but tcp_rcvbuf_grow()
+subtracts each subflow's own estimate to compute the slow-start delta.
+
+As Sashiko pointed out, the delta can underflow on a subflow with a
+larger MTU, when its estimate is above @copied: sk_rcvbuf then jumps to
+tcp_rmem[2]. But if @copied barely exceeds this estimate, the window may
+grow too little. A subflow joining mid-transfer can also have such a low
+initial estimate that sk_rcvbuf jumps to tcp_rmem[2].
+
+Use the previous MPTCP estimate for every subflow so that both terms
+of the subtraction cover the same connection. We already check that
+@copied exceeds this estimate before growing the receive buffer.
+
+Fixes: aa251c84636c ("tcp: fix too slow tcp_rcvbuf_grow() action")
+Link: https://lore.kernel.org/179516297347.3136.13553293180683672285@kernel.org
+Suggested-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
+Link: https://lore.kernel.org/r/3d0b3220-0627-4656-9b33-21e9be2c89e8@kernel.org
+Signed-off-by: Lin Lei <llleigoing@gmail.com>
+Reviewed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
