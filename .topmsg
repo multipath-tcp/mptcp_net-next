@@ -1,2 +1,23 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-reset-sendmsg-info-when-switching-subflows
+From: Minghui Zhang <zhangminghui01@kylinos.cn>
+Subject: [PATCH] mptcp: reset sendmsg info when switching subflows
+
+BPF schedulers (currently only in the MPTCP tree) can mark several
+subflows for one send; the in-kernel scheduler only picks one
+sendable subflow at a time. If the previous subflow takes all the
+data, or the next subflow cannot send, mss_now is not updated for the
+next subflow. mptcp_push_release() may then call tcp_push() with the
+previous MSS. The next subflow may still have queued data, so the
+wrong MSS can be used.
+
+Reset mss_now after releasing the previous subflow and before locking
+the next one. mptcp_push_release() skips tcp_push() when mss_now is 0.
+size_goal needs no reset: it is not used when mss_now is 0, and
+tcp_send_mss() sets both.
+
+Found by Sashiko AI review. Not triggered at runtime; no reproducer.
+Compile-tested only with arm64 defconfig (CONFIG_MPTCP=y, GCC 10, W=1).
+
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Link: https://lore.kernel.org/all/sashiko-outbox-213616@kernel.org/
+Signed-off-by: Minghui Zhang <zhangminghui01@kylinos.cn>
+Reviewed-by: Matthieu Baerts (NGI0) <matttbe@kernel.org>
