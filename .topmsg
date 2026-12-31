@@ -1,2 +1,41 @@
-From: Matthieu Baerts (NGI0) <matttbe@kernel.org>
-Subject: [PATCH] t/mptcp-apply-cgroup-sock_create-settings-to-the-first-subflow
+From: Hungyu Lin <dennylin0707@gmail.com>
+Subject: [PATCH] mptcp: apply cgroup sock_create settings to the first subflow
+
+"ip vrf exec" attaches a BPF_CGROUP_INET_SOCK_CREATE program that binds
+each new AF_INET and AF_INET6 socket to the VRF device. Such a program
+can also set the mark and the priority. It is not run for kernel sockets,
+so with MPTCP it only changes the MPTCP socket, and not the first
+subflow, created later with sock_create_kern(). Nothing fixes this up
+afterwards, unless an option like SO_KEEPALIVE was set before: the
+options are copied only if setsockopt_seq differs, and it starts at 0 on
+both sides.
+
+A process without any privilege, started with "ip vrf exec red", can then
+use IPPROTO_MPTCP to connect to a host that is not reachable from this
+VRF. And by default, an MPTCP listener on the wildcard address started
+there accepts connections from the default VRF instead of its own. Go
+servers are affected: Go listens with MPTCP by default since version
+1.24.
+
+With MPTCP, users are likely to see these errors first: after "ip vrf exec
+red", connect() to a host of this VRF fails, e.g. with "Network is
+unreachable", and two servers cannot listen on the wildcard address with
+the same port in two different VRFs: "Address already in use".
+
+When a subflow is created, copy the three fields that such a program can
+write directly. The device of additional subflows is still the one given
+by the path manager.
+
+Since v6.19, with commit 5ed17896a09e ("bpf: Support bpf_setsockopt() for
+BPF_CGROUP_INET_SOCK_CREATE."), such a program can also set socket
+options. The ones not stored in these three fields are still not applied
+to the first subflow: this can be fixed later on.
+
+Found by an automated code scan. Reproduced and tested in QEMU.
+
+Note for the backports: from v5.9 to v6.3, the first subflow is created
+before the program runs, so a different fix is needed.
+
+Fixes: 2303f994b3e1 ("mptcp: Associate MPTCP context with TCP socket")
+Cc: stable@vger.kernel.org # v6.4+
+Signed-off-by: Hungyu Lin <dennylin0707@gmail.com>
