@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: NXP SC16IS7xx Advanced Universal Asynchronous Receiver-Transmitter (UART)
 
 maintainers:
-  - Hugo Villeneuve <hvilleneuve@dimonoff.com>
+  - Hugo Villeneuve <hugo@hugovil.com>
 
 properties:
   compatible:
@@ -82,7 +82,6 @@ required:
 allOf:
   - $ref: /schemas/spi/spi-peripheral-props.yaml#
   - $ref: /schemas/serial/serial.yaml#
-  - $ref: /schemas/serial/rs485.yaml#
 
 oneOf:
   - required:
