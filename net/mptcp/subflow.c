@@ -1921,6 +1921,11 @@ int mptcp_subflow_create_socket(struct sock *sk, unsigned short family,
 	/* the newly created socket has to be in the same cgroup as its parent */
 	mptcp_attach_cgroup(sk, sf->sk);
 
+	/* cgroup sock_create progs set them without updating setsockopt_seq */
+	sf->sk->sk_bound_dev_if = sk->sk_bound_dev_if;
+	sf->sk->sk_priority = READ_ONCE(sk->sk_priority);
+	sf->sk->sk_mark = sk->sk_mark;
+
 	/* kernel sockets do not by default acquire net ref, but TCP timer
 	 * needs it.
 	 * Update ns_tracker to current stack trace and refcounted tracker.
