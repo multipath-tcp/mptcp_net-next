@@ -383,6 +383,15 @@ int disk_scan_partitions(struct gendisk *disk, blk_mode_t mode)
 			return ret;
 	}
 
+	/*
+	 * Flush pre-existing dirty data before setting GD_NEED_PART_SCAN so
+	 * neither this caller nor a racing opener holds disk->open_mutex across
+	 * bulk writeback in bdev_disk_changed().  bdev_disk_changed() still
+	 * syncs under disk->open_mutex for final consistency.
+	 */
+	if (disk_openers(disk) && !test_bit(GD_DEAD, &disk->state))
+		sync_blockdev(disk->part0);
+
 	set_bit(GD_NEED_PART_SCAN, &disk->state);
 	file = bdev_file_open_by_dev(disk_devt(disk), mode & ~BLK_OPEN_EXCL,
 				     NULL, NULL);
@@ -434,6 +443,10 @@ static int __add_disk(struct device *parent, struct gendisk *disk,
 
 	if (WARN_ON_ONCE(bdev_nr_sectors(disk->part0) > BLK_DEV_MAX_SECTORS))
 		return -EINVAL;
+
+	ret = disk_init_storage_element_mgmt(disk);
+	if (ret)
+		return ret;
 
 	if (queue_is_mq(disk->queue)) {
 		/*
@@ -769,6 +782,13 @@ static void __del_gendisk(struct gendisk *disk)
 	rq_qos_exit(q);
 
 	/*
+	 * Release before the queue can be unfrozen: once it is, a new freezer
+	 * may overwrite the state blk_unfreeze_release_lock() depends on.
+	 */
+	if (start_drain)
+		blk_unfreeze_release_lock(q);
+
+	/*
 	 * If the disk does not own the queue, allow using passthrough requests
 	 * again.  Else leave the queue frozen to fail all I/O.
 	 */
@@ -776,9 +796,6 @@ static void __del_gendisk(struct gendisk *disk)
 		__blk_mq_unfreeze_queue(q, true);
 	else if (queue_is_mq(q))
 		blk_mq_exit_queue(q);
-
-	if (start_drain)
-		blk_unfreeze_release_lock(q);
 }
 
 static void disable_elv_switch(struct request_queue *q)
