@@ -1412,13 +1412,10 @@ static int rtl8211f_resume(struct phy_device *phydev)
 	if (ret < 0)
 		return ret;
 
-	/* If the device was programmed for a PME event, restore the interrupt
-	 * enable so phylib can receive link state interrupts.
+	/* rtl8211f_suspend() may have left only the PME event enabled, and a
+	 * reset of the PHY during sleep clears the register.
 	 */
-	if (device_may_wakeup(&phydev->mdio.dev))
-		ret = phy_write_paged(phydev, 0xa42, RTL821x_INER, priv->iner);
-
-	return ret;
+	return phy_write_paged(phydev, 0xa42, RTL821x_INER, priv->iner);
 }
 
 static int rtl8211x_led_hw_is_supported(struct phy_device *phydev, u8 index,
