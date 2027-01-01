@@ -1912,6 +1912,8 @@ void __mptcp_push_pending(struct sock *sk, unsigned int flags)
 					if (prev_ssk)
 						mptcp_push_release(prev_ssk, &info);
 
+					info.mss_now = 0;
+
 					/* Need to lock the new subflow only if different
 					 * from the previous one, otherwise we are still
 					 * helding the relevant lock
