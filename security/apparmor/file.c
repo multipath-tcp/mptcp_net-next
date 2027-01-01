@@ -281,13 +281,14 @@ static int profile_path_perm(const char *op, const struct cred *subj_cred,
  * @flags: any additional path flags beyond what the profile specifies
  * @request: requested permissions
  * @cond: conditional info for this request  (NOT NULL)
+ * @in_atomic: whether allocations need to be done in atomic context
  *
  * Returns: %0 else error if access denied or other error
  */
 int aa_path_perm(const char *op, const struct cred *subj_cred,
 		 struct aa_label *label,
 		 const struct path *path, int flags, u32 request,
-		 struct path_cond *cond)
+		 struct path_cond *cond, bool in_atomic)
 {
 	struct aa_perms perms = {};
 	struct aa_profile *profile;
@@ -296,7 +297,7 @@ int aa_path_perm(const char *op, const struct cred *subj_cred,
 
 	flags |= PATH_DELEGATE_DELETED | (S_ISDIR(cond->mode) ? PATH_IS_DIR :
 								0);
-	buffer = aa_get_buffer(false);
+	buffer = aa_get_buffer(in_atomic);
 	if (!buffer)
 		return -ENOMEM;
 	error = fn_for_each_confined(label, profile,
@@ -679,15 +680,16 @@ done:
 
 static void revalidate_tty(const struct cred *subj_cred, struct aa_label *label)
 {
-	struct tty_struct *tty;
-	int drop_tty = 0;
+	bool drop_tty = false;
 
-	tty = get_current_tty();
-	if (!tty)
-		return;
+	scoped_guard(tty_current) {
+		struct tty_struct *tty = scoped_current_tty();
 
-	spin_lock(&tty->files_lock);
-	if (!list_empty(&tty->tty_files)) {
+		guard(spinlock)(&tty->files_lock);
+
+		if (list_empty(&tty->tty_files))
+			break;
+
 		struct tty_file_private *file_priv;
 		struct file *file;
 		/* TODO: Revalidate access to controlling tty. */
@@ -697,10 +699,8 @@ static void revalidate_tty(const struct cred *subj_cred, struct aa_label *label)
 
 		if (aa_file_perm(OP_INHERIT, subj_cred, label, file,
 				 MAY_READ | MAY_WRITE, IN_ATOMIC))
-			drop_tty = 1;
+			drop_tty = true;
 	}
-	spin_unlock(&tty->files_lock);
-	tty_kref_put(tty);
 
 	if (drop_tty)
 		no_tty();
