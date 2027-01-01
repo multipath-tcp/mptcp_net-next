@@ -814,6 +814,10 @@ int inet_hash(struct sock *sk)
 		err = inet_reuseport_add_sock(sk, ilb2);
 		if (err)
 			goto unlock;
+	} else if (inet_csk(sk)->unhashed_state == TCP_LISTEN &&
+		   rcu_access_pointer(sk->sk_reuseport_cb)) {
+		/* SO_REUSEPORT was cleared, do not stay in the old group. */
+		reuseport_detach_sock(sk);
 	}
 	sock_set_flag(sk, SOCK_RCU_FREE);
 	if (IS_ENABLED(CONFIG_IPV6) && sk->sk_reuseport &&
