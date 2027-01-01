@@ -130,8 +130,6 @@ static void mptcp_diag_dump_listeners(struct sk_buff *skb, struct netlink_callba
 				diag_ctx->l_num = num;
 				return;
 			}
-			diag_ctx->l_num = num + 1;
-			num = 0;
 next_listen:
 			++num;
 		}
