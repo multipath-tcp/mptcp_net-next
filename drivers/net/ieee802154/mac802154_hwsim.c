@@ -558,7 +558,7 @@ static struct hwsim_edge *hwsim_alloc_edge(struct hwsim_phy *endpoint, u8 lqi)
 		return NULL;
 	}
 
-	einfo->lqi = 0xff;
+	einfo->lqi = lqi;
 	rcu_assign_pointer(e->info, einfo);
 	e->endpoint = endpoint;
 
@@ -583,6 +583,7 @@ static int hwsim_new_edge_nl(struct sk_buff *msg, struct genl_info *info)
 	struct hwsim_phy *phy_v0, *phy_v1;
 	struct hwsim_edge *e;
 	u32 v0, v1;
+	u8 lqi = 0xff;
 
 	if (!info->attrs[MAC802154_HWSIM_ATTR_RADIO_ID] ||
 	    !info->attrs[MAC802154_HWSIM_ATTR_RADIO_EDGE])
@@ -593,6 +594,9 @@ static int hwsim_new_edge_nl(struct sk_buff *msg, struct genl_info *info)
 
 	if (!edge_attrs[MAC802154_HWSIM_EDGE_ATTR_ENDPOINT_ID])
 		return -EINVAL;
+
+	if (edge_attrs[MAC802154_HWSIM_EDGE_ATTR_LQI])
+		lqi = nla_get_u8(edge_attrs[MAC802154_HWSIM_EDGE_ATTR_LQI]);
 
 	v0 = nla_get_u32(info->attrs[MAC802154_HWSIM_ATTR_RADIO_ID]);
 	v1 = nla_get_u32(edge_attrs[MAC802154_HWSIM_EDGE_ATTR_ENDPOINT_ID]);
@@ -623,7 +627,7 @@ static int hwsim_new_edge_nl(struct sk_buff *msg, struct genl_info *info)
 	}
 	rcu_read_unlock();
 
-	e = hwsim_alloc_edge(phy_v1, 0xff);
+	e = hwsim_alloc_edge(phy_v1, lqi);
 	if (!e) {
 		mutex_unlock(&hwsim_phys_lock);
 		return -ENOMEM;
