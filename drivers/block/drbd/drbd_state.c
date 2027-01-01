@@ -1,16 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
-   drbd_state.c
-
-   This file is part of DRBD by Philipp Reisner and Lars Ellenberg.
-
-   Copyright (C) 2001-2008, LINBIT Information Technologies GmbH.
-   Copyright (C) 1999-2008, Philipp Reisner <philipp.reisner@linbit.com>.
-   Copyright (C) 2002-2008, Lars Ellenberg <lars.ellenberg@linbit.com>.
-
-   Thanks to Carter Burden, Bart Grantham and Gennadiy Nerubayev
-   from Logicworks, Inc. for making SDP replication support possible.
-
+ * Copyright (C) 1999-2008, Philipp Reisner <philipp.reisner@linbit.com>.
+ * Copyright (C) 2002-2008, Lars Ellenberg <lars.ellenberg@linbit.com>.
+ * Copyright (C) 2001-2008, LINBIT Information Technologies GmbH.
+ * Copyright (C) 2008, LINBIT HA-Solutions GmbH.
  */
 
 #include <linux/drbd_limits.h>
@@ -2044,6 +2037,25 @@ struct after_conn_state_chg_work {
 	struct drbd_state_change *state_change;
 };
 
+static void new_current_uuid_after_fencing(struct drbd_device *device)
+{
+	bool has_disk = false;
+
+	if (get_ldev_if_state(device, D_ATTACHING)) {
+		scoped_guard(spinlock_irq, &device->resource->req_lock)
+			has_disk = device->ldev;
+		if (has_disk)
+			drbd_uuid_new_current(device);
+		put_ldev(device);
+	}
+	if (!has_disk) {
+		drbd_set_ed_uuid(device, get_random_u64());
+		drbd_warn(device,
+			  "Lost the local disk while fencing; please tear down before attempting to re-configure.\n");
+	}
+	clear_bit(NEW_CUR_UUID, &device->flags);
+}
+
 static int w_after_conn_state_ch(struct drbd_work *w, int unused)
 {
 	struct after_conn_state_chg_work *acscw =
@@ -2089,10 +2101,14 @@ static int w_after_conn_state_ch(struct drbd_work *w, int unused)
 			rcu_read_lock();
 			idr_for_each_entry(&connection->peer_devices, peer_device, vnr) {
 				struct drbd_device *device = peer_device->device;
-				if (test_bit(NEW_CUR_UUID, &device->flags)) {
-					drbd_uuid_new_current(device);
-					clear_bit(NEW_CUR_UUID, &device->flags);
-				}
+
+				if (!test_bit(NEW_CUR_UUID, &device->flags))
+					continue;
+				kref_get(&device->kref);
+				rcu_read_unlock();
+				new_current_uuid_after_fencing(device);
+				kref_put(&device->kref, drbd_destroy_device);
+				rcu_read_lock();
 			}
 			rcu_read_unlock();
 			spin_lock_irq(&connection->resource->req_lock);

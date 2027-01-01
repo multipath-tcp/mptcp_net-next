@@ -787,9 +787,8 @@ D: Assorted sched/mm titbits
 S: Oxfordshire, UK.
 
 N: Kees Cook
+E: kees@kernel.org
 E: kees@outflux.net
-E: kees@ubuntu.com
-E: keescook@chromium.org
 W: http://outflux.net/blog/
 P: 4096R/DC6DC026 A5C3 F68F 229D D60F 723E  6E13 8972 F4DF DC6D C026
 D: Various security things, bug fixes, and documentation.
@@ -1681,6 +1680,10 @@ S: 1668 California St.
 S: Mountain View, California 94041
 S: USA
 
+N: Tejun Heo
+E: tj@kernel.org
+D: Per-CPU memory allocator
+
 N: Benjamin Herrenschmidt
 E: benh@kernel.crashing.org
 D: Various parts of PPC/PPC64 & PowerMac
@@ -2395,6 +2398,7 @@ E: cl@gentwo.org
 D: Digiboard PC/Xe and PC/Xi, Digiboard EPCA
 D: NUMA support, Slab allocators, Page migration
 D: Scalability, Time subsystem
+D: Per-CPU memory allocator
 
 N: Anders Larsen
 E: al@alarsen.net
@@ -3094,6 +3098,13 @@ D: Administrator of Tux.Org Linux Server, https://www.tux.org
 S: 2364 Old Trail Drive
 S: Reston, Virginia 20191
 S: USA
+
+N: Jani Nikula
+E: jani@nikula.dev
+D: The drm/i915 driver, DRM subsystem, Sphinx-based documentation system
+D: drm/i915 and Intel display maintainer 2014-2026
+D: drm-misc maintainer 2016-2017
+S: Finland
 
 N: Sekhar Nori
 E: nori.sekhar@gmail.com
@@ -4560,6 +4571,10 @@ D: Xiafs filesystem [defunct]
 S: 542 West 112th Street, 5N
 S: New York, New York 10025
 S: USA
+
+N: Pratyush Yadav
+E: pratyush@kernel.org
+D: SPI NOR subsystem development and maintenance
 
 N: Masahiro Yamada
 E: masahiroy@kernel.org

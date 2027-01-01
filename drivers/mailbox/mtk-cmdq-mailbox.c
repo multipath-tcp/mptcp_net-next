@@ -99,6 +99,7 @@ struct gce_plat {
 	bool control_by_sw;
 	bool sw_ddr_en;
 	bool gce_vm;
+	bool legacy_isa;
 	u32 gce_num;
 };
 
@@ -119,6 +120,7 @@ void cmdq_get_mbox_priv(struct mbox_chan *chan, struct cmdq_mbox_priv *priv)
 	struct cmdq *cmdq = container_of(chan->mbox, struct cmdq, mbox);
 
 	priv->shift_pa = cmdq->pdata->shift;
+	priv->legacy_isa = cmdq->pdata->legacy_isa;
 	priv->mminfra_offset = cmdq->pdata->mminfra_offset;
 }
 EXPORT_SYMBOL(cmdq_get_mbox_priv);
@@ -298,8 +300,52 @@ static void cmdq_task_handle_error(struct cmdq_task *task)
 	next_task = list_first_entry_or_null(&thread->task_busy_list,
 			struct cmdq_task, list_entry);
 	if (next_task)
-		writel(next_task->pa_base >> cmdq->pdata->shift,
+		writel(cmdq_convert_gce_addr(next_task->pa_base, cmdq->pdata),
 		       thread->base + CMDQ_THR_CURR_ADDR);
+	cmdq_thread_resume(thread);
+}
+
+/*
+ * The thread PC (@gce_addr) sits on the trailing JUMP of @task. GCE may not have fetched
+ * that JUMP yet, so make sure the PC leaves @task's buffer before the client is allowed
+ * to free it in its callback.
+ */
+static void cmdq_thread_wait_jump(struct cmdq *cmdq, struct cmdq_thread *thread,
+				  struct cmdq_task *task, u32 gce_addr)
+{
+	struct cmdq_task *next_task;
+	u32 pc;
+	dma_addr_t pa;
+
+	/* A suspended thread (e.g. during shutdown) does not fetch anything */
+	if (readl(thread->base + CMDQ_THR_CURR_STATUS) & CMDQ_THR_STATUS_SUSPENDED)
+		return;
+
+	if (!readl_poll_timeout_atomic(thread->base + CMDQ_THR_CURR_ADDR,
+				       pc, pc != gce_addr, 1, 20))
+		return;
+
+	/* GCE did not take the JUMP in time, stop it and take the JUMP for it */
+	WARN_ON(cmdq_thread_suspend(cmdq, thread) < 0);
+	if (readl(thread->base + CMDQ_THR_CURR_ADDR) != gce_addr) {
+		cmdq_thread_resume(thread);
+		return;
+	}
+
+	pa = cmdq_revert_gce_addr(pc, cmdq->pdata);
+	dev_err_ratelimited(cmdq->mbox.dev, "GCE thread 0x%x: PC = %pad not jumping after EOC\n",
+			    (u32)(thread->base - cmdq->base), &pa);
+
+	/*
+	 * For the last task, keep the thread suspended. It is disabled once
+	 * the task list becomes empty at the end of the irq handler.
+	 */
+	if (list_is_last(&task->list_entry, &thread->task_busy_list))
+		return;
+
+	next_task = list_next_entry(task, list_entry);
+	writel(cmdq_convert_gce_addr(next_task->pa_base, cmdq->pdata),
+	       thread->base + CMDQ_THR_CURR_ADDR);
 	cmdq_thread_resume(thread);
 }
 
@@ -340,6 +386,10 @@ static void cmdq_thread_irq_handler(struct cmdq *cmdq,
 			curr_task = task;
 
 		if (!curr_task || curr_pa == task_end_pa - CMDQ_INST_SIZE) {
+			/* PC is on the trailing JUMP of this task */
+			if (curr_task)
+				cmdq_thread_wait_jump(cmdq, thread, task, gce_addr);
+
 			cmdq_task_exec_done(task, 0);
 			kfree(task);
 		} else if (err) {
@@ -792,6 +842,14 @@ static const struct dev_pm_ops cmdq_pm_ops = {
 			   cmdq_runtime_resume, NULL)
 };
 
+static const struct gce_plat gce_plat_mt6572 = {
+	.thread_nr = 14,
+	.shift = 0,
+	.control_by_sw = false,
+	.legacy_isa = true,
+	.gce_num = 1
+};
+
 static const struct gce_plat gce_plat_mt6779 = {
 	.thread_nr = 24,
 	.shift = 3,
@@ -853,6 +911,7 @@ static const struct gce_plat gce_plat_mt8196 = {
 };
 
 static const struct of_device_id cmdq_of_ids[] = {
+	{.compatible = "mediatek,mt6572-gce", .data = (void *)&gce_plat_mt6572},
 	{.compatible = "mediatek,mt6779-gce", .data = (void *)&gce_plat_mt6779},
 	{.compatible = "mediatek,mt8173-gce", .data = (void *)&gce_plat_mt8173},
 	{.compatible = "mediatek,mt8183-gce", .data = (void *)&gce_plat_mt8183},
@@ -875,18 +934,7 @@ static struct platform_driver cmdq_drv = {
 	}
 };
 
-static int __init cmdq_drv_init(void)
-{
-	return platform_driver_register(&cmdq_drv);
-}
-
-static void __exit cmdq_drv_exit(void)
-{
-	platform_driver_unregister(&cmdq_drv);
-}
-
-subsys_initcall(cmdq_drv_init);
-module_exit(cmdq_drv_exit);
+subsys_platform_driver(cmdq_drv);
 
 MODULE_DESCRIPTION("Mediatek Command Queue(CMDQ) Mailbox driver");
 MODULE_LICENSE("GPL v2");

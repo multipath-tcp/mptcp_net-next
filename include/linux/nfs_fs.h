@@ -26,6 +26,7 @@
 #include <linux/refcount.h>
 #include <linux/rwsem.h>
 #include <linux/wait.h>
+#include <linux/workqueue.h>
 
 #include <linux/sunrpc/debug.h>
 #include <linux/sunrpc/auth.h>
@@ -117,6 +118,7 @@ struct nfs_open_context {
 	struct nfs4_threshold	*mdsthreshold;
 	struct list_head list;
 	struct rcu_head	rcu_head;
+	struct work_struct free_work;
 	struct nfs_file_localio nfl;
 };
 
@@ -678,10 +680,10 @@ static inline bool nfs_ooo_test(struct nfs_inode *nfsi)
  * instead. If it is opened *after*, then we need to create or will fail.
  * If we allow the two to race, we could end up with a file that is open
  * but deleted on the server resulting in ESTALE.
- * So use ->d_fsdata to record when the unlink is happening
- * and block dentry revalidation while it is set.
+ * So use the filesystem's flag in ->d_flags to record when the unlink is
+ * happening and block dentry revalidation while it is set.
  */
-#define NFS_FSDATA_BLOCKED ((void*)1)
+#define DCACHE_NFSFS_BLOCKED DCACHE_PRIVATE
 
 # undef ifdebug
 # ifdef NFS_DEBUG

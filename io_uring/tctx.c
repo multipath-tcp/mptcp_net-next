@@ -23,7 +23,7 @@ static struct io_wq *io_init_wq_offload(struct io_ring_ctx *ctx,
 	mutex_lock(&ctx->uring_lock);
 	hash = ctx->hash_map;
 	if (!hash) {
-		hash = kzalloc_obj(*hash);
+		hash = kzalloc_obj(*hash, GFP_KERNEL_ACCOUNT);
 		if (!hash) {
 			mutex_unlock(&ctx->uring_lock);
 			return ERR_PTR(-ENOMEM);
@@ -85,7 +85,7 @@ __cold struct io_uring_task *io_uring_alloc_task_context(struct task_struct *tas
 	struct io_uring_task *tctx;
 	int ret;
 
-	tctx = kzalloc_obj(*tctx);
+	tctx = kzalloc_obj(*tctx, GFP_KERNEL_ACCOUNT);
 	if (unlikely(!tctx))
 		return ERR_PTR(-ENOMEM);
 
@@ -127,7 +127,7 @@ static int io_tctx_install_node(struct io_ring_ctx *ctx,
 	if (!node)
 		return -ENOMEM;
 	node->ctx = ctx;
-	node->task = current;
+	node->tctx = tctx;
 
 	ret = xa_err(xa_store(&tctx->xa, (unsigned long)ctx,
 				node, GFP_KERNEL));
@@ -226,7 +226,6 @@ __cold void io_uring_del_tctx_node(unsigned long index)
 	if (!node)
 		return;
 
-	WARN_ON_ONCE(current != node->task);
 	WARN_ON_ONCE(list_empty(&node->ctx_node));
 
 	mutex_lock(&node->ctx->tctx_lock);

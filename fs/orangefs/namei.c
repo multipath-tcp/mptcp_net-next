@@ -221,7 +221,13 @@ static int orangefs_symlink(const struct mnt_idmap *idmap,
 	struct orangefs_object_kref ref;
 	struct inode *inode;
 	struct iattr iattr;
-	int mode = 0755;
+	/*
+	 * The client stores every symlink as 0777, and the server rejects
+	 * a later permission change. A mismatch here dirties ATTR_MODE.
+	 * The first stat writes that back, EACCES marks the inode bad, and
+	 * the getattr that follows returns ESTALE.
+	 */
+	int mode = 0777;
 	int ret;
 
 	gossip_debug(GOSSIP_NAME_DEBUG, "%s: called\n", __func__);
@@ -379,7 +385,7 @@ static int orangefs_rename(const struct mnt_idmap *idmap,
 		return -EINVAL;
 
 	gossip_debug(GOSSIP_NAME_DEBUG,
-		     "orangefs_rename: called (%pd2 => %pd2) ct=%d\n",
+		     "orangefs_rename: called (%pd2 => %pd2) ct=%lu\n",
 		     old_dentry, new_dentry, d_count(new_dentry));
 
 	memset(&iattr, 0, sizeof iattr);
