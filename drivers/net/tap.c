@@ -700,6 +700,8 @@ static ssize_t tap_get_user(struct tap_queue *q, void *msg_control,
 	if (!tap) {
 		kfree_skb(skb);
 		rcu_read_unlock();
+		if (msg_control)
+			net_zcopy_complete(NULL, msg_control, false);
 		return total_len;
 	}
 	skb->dev = tap->dev;
