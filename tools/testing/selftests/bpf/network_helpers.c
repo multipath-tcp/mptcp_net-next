@@ -3,13 +3,17 @@
 
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <sched.h>
+#include <pthread.h>
 
 #include <arpa/inet.h>
 #include <sys/mount.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/un.h>
@@ -22,8 +26,12 @@
 
 #include <linux/ip.h>
 #include <netinet/udp.h>
-#include <netinet/tcp.h>
 #include <net/if.h>
+#include <linux/mptcp.h>
+
+#ifndef SOL_MPTCP
+#define SOL_MPTCP 284
+#endif
 
 #include "bpf_util.h"
 #include "network_helpers.h"
@@ -646,10 +654,69 @@ int get_socket_local_port(int sock_fd)
 	return -1;
 }
 
+/* Kernel TCP_INFO layout through tcpi_bytes_sent. */
+struct mptcp_tcp_info {
+	__u8 tcpi_state;
+	__u8 tcpi_ca_state;
+	__u8 tcpi_retransmits;
+	__u8 tcpi_probes;
+	__u8 tcpi_backoff;
+	__u8 tcpi_options;
+	__u8 tcpi_snd_wscale : 4, tcpi_rcv_wscale : 4;
+	__u8 tcpi_delivery_rate_app_limited : 1,
+	     tcpi_fastopen_client_fail : 2;
+	__u32 tcpi_rto;
+	__u32 tcpi_ato;
+	__u32 tcpi_snd_mss;
+	__u32 tcpi_rcv_mss;
+	__u32 tcpi_unacked;
+	__u32 tcpi_sacked;
+	__u32 tcpi_lost;
+	__u32 tcpi_retrans;
+	__u32 tcpi_fackets;
+	__u32 tcpi_last_data_sent;
+	__u32 tcpi_last_ack_sent;
+	__u32 tcpi_last_data_recv;
+	__u32 tcpi_last_ack_recv;
+	__u32 tcpi_pmtu;
+	__u32 tcpi_rcv_ssthresh;
+	__u32 tcpi_rtt;
+	__u32 tcpi_rttvar;
+	__u32 tcpi_snd_ssthresh;
+	__u32 tcpi_snd_cwnd;
+	__u32 tcpi_advmss;
+	__u32 tcpi_reordering;
+	__u32 tcpi_rcv_rtt;
+	__u32 tcpi_rcv_space;
+	__u32 tcpi_total_retrans;
+	__u64 tcpi_pacing_rate;
+	__u64 tcpi_max_pacing_rate;
+	__u64 tcpi_bytes_acked;
+	__u64 tcpi_bytes_received;
+	__u32 tcpi_segs_out;
+	__u32 tcpi_segs_in;
+	__u32 tcpi_notsent_bytes;
+	__u32 tcpi_min_rtt;
+	__u32 tcpi_data_segs_in;
+	__u32 tcpi_data_segs_out;
+	__u64 tcpi_delivery_rate;
+	__u64 tcpi_busy_time;
+	__u64 tcpi_rwnd_limited;
+	__u64 tcpi_sndbuf_limited;
+	__u32 tcpi_delivered;
+	__u32 tcpi_delivered_ce;
+	__u64 tcpi_bytes_sent;
+};
+
 struct send_recv_arg {
 	int		fd;
 	uint32_t	bytes;
 	int		stop;
+	struct mptcp_test_stats *stats;
+	pthread_mutex_t recv_mutex;
+	pthread_cond_t recv_cond;
+	bool recv_done;
+	int recv_err;
 };
 
 static void *send_recv_server(void *arg)
@@ -657,7 +724,7 @@ static void *send_recv_server(void *arg)
 	struct send_recv_arg *a = (struct send_recv_arg *)arg;
 	ssize_t nr_sent = 0, bytes = 0;
 	char batch[1500];
-	int err = 0, fd;
+	int err = 0, fd = -1;
 
 	fd = accept(a->fd, NULL, NULL);
 	while (fd == -1) {
@@ -691,32 +758,143 @@ static void *send_recv_server(void *arg)
 	}
 
 done:
-	if (fd >= 0)
+	if (fd >= 0) {
+		if (a->stats && !err) {
+			int wait_err;
+
+			wait_err = pthread_mutex_lock(&a->recv_mutex);
+			if (wait_err) {
+				err = -wait_err;
+			} else {
+				while (!a->recv_done) {
+					wait_err = pthread_cond_wait(&a->recv_cond,
+								     &a->recv_mutex);
+					if (wait_err) {
+						err = -wait_err;
+						break;
+					}
+				}
+
+				if (!err)
+					err = a->recv_err;
+
+				pthread_mutex_unlock(&a->recv_mutex);
+			}
+		}
+
+		if (a->stats && !err) {
+			struct mptcp_full_info mfi = {};
+			struct mptcp_subflow_info sfinfo[MAX_MPTCP_TEST_SUBFLOWS] = {};
+			struct mptcp_tcp_info tcp_info[MAX_MPTCP_TEST_SUBFLOWS] = {};
+
+			size_t tcp_info_size = offsetof(struct mptcp_tcp_info, tcpi_bytes_sent) +
+
+				       sizeof(tcp_info[0].tcpi_bytes_sent);
+			socklen_t optlen = sizeof(mfi);
+			unsigned int i;
+
+			mfi.size_tcpinfo_user = sizeof(tcp_info[0]);
+			mfi.size_sfinfo_user = sizeof(sfinfo[0]);
+			mfi.size_arrays_user = MAX_MPTCP_TEST_SUBFLOWS;
+			mfi.subflow_info = (uintptr_t)sfinfo;
+			mfi.tcp_info = (uintptr_t)tcp_info;
+
+			if (getsockopt(fd, SOL_MPTCP, MPTCP_FULL_INFO,
+				       &mfi, &optlen)) {
+				int saved_errno = errno;
+
+				err = -saved_errno;
+			} else if (mfi.num_subflows > MAX_MPTCP_TEST_SUBFLOWS) {
+				err = -E2BIG;
+			} else if (mfi.size_tcpinfo_kernel < tcp_info_size ||
+				   mfi.size_sfinfo_kernel < sizeof(sfinfo[0])) {
+				err = -EINVAL;
+			} else {
+				a->stats->num_subflows = mfi.num_subflows;
+
+				for (i = 0; i < mfi.num_subflows; i++) {
+					struct mptcp_subflow_test_stats *stats =
+						&a->stats->subflows[i];
+					int family = sfinfo[i].addrs.sa_family;
+
+					switch (family) {
+					case AF_INET:
+						memcpy(&stats->local_addr,
+						       &sfinfo[i].addrs.sin_local,
+						       sizeof(struct sockaddr_in));
+						memcpy(&stats->remote_addr,
+						       &sfinfo[i].addrs.sin_remote,
+						       sizeof(struct sockaddr_in));
+						break;
+					case AF_INET6:
+						memcpy(&stats->local_addr,
+						       &sfinfo[i].addrs.sin6_local,
+						       sizeof(struct sockaddr_in6));
+						memcpy(&stats->remote_addr,
+						       &sfinfo[i].addrs.sin6_remote,
+						       sizeof(struct sockaddr_in6));
+						break;
+					default:
+						err = -EAFNOSUPPORT;
+						break;
+					}
+
+					if (err)
+						break;
+
+					stats->bytes_sent = tcp_info[i].tcpi_bytes_sent;
+				}
+			}
+		}
+
 		close(fd);
+	}
+
 	if (err) {
 		WRITE_ONCE(a->stop, 1);
 		return ERR_PTR(err);
 	}
+
 	return NULL;
 }
 
-int send_recv_data(int lfd, int fd, uint32_t total_bytes)
+static int __send_recv_data(int lfd, int fd, uint32_t total_bytes,
+			    struct mptcp_test_stats *stats)
 {
 	ssize_t nr_recv = 0, bytes = 0;
 	struct send_recv_arg arg = {
 		.fd	= lfd,
 		.bytes	= total_bytes,
 		.stop	= 0,
+		.stats	= stats,
 	};
+	bool sync_initialized = false;
 	pthread_t srv_thread;
 	void *thread_ret;
 	char batch[1500];
 	int err = 0;
 
+	if (stats) {
+		err = pthread_mutex_init(&arg.recv_mutex, NULL);
+		if (err)
+			return -err;
+
+		err = pthread_cond_init(&arg.recv_cond, NULL);
+		if (err) {
+			pthread_mutex_destroy(&arg.recv_mutex);
+			return -err;
+		}
+		sync_initialized = true;
+	}
+
 	err = pthread_create(&srv_thread, NULL, send_recv_server, (void *)&arg);
 	if (err) {
 		log_err("Failed to pthread_create");
-		return err;
+		if (sync_initialized) {
+			pthread_cond_destroy(&arg.recv_cond);
+			pthread_mutex_destroy(&arg.recv_mutex);
+		}
+		return -err;
 	}
 
 	/* recv total_bytes */
@@ -738,14 +916,55 @@ int send_recv_data(int lfd, int fd, uint32_t total_bytes)
 			err = bytes > total_bytes ? -E2BIG : -EINTR;
 	}
 
+	if (sync_initialized) {
+		int sync_err;
+
+		sync_err = pthread_mutex_lock(&arg.recv_mutex);
+		if (!sync_err) {
+			arg.recv_err = err;
+			arg.recv_done = true;
+			pthread_cond_signal(&arg.recv_cond);
+			pthread_mutex_unlock(&arg.recv_mutex);
+		} else if (!err) {
+			err = -sync_err;
+		}
+	}
+
 	WRITE_ONCE(arg.stop, 1);
-	pthread_join(srv_thread, &thread_ret);
-	if (IS_ERR(thread_ret)) {
-		log_err("Failed in thread_ret %ld", PTR_ERR(thread_ret));
-		err = err ? : PTR_ERR(thread_ret);
+	{
+		int join_err;
+
+		join_err = pthread_join(srv_thread, &thread_ret);
+		if (join_err) {
+			log_err("Failed to join server thread: %d", join_err);
+			err = err ? : -join_err;
+		} else if (IS_ERR(thread_ret)) {
+			log_err("Failed in thread_ret %ld", PTR_ERR(thread_ret));
+			err = err ? : PTR_ERR(thread_ret);
+		}
+	}
+
+	if (sync_initialized) {
+		pthread_cond_destroy(&arg.recv_cond);
+		pthread_mutex_destroy(&arg.recv_mutex);
 	}
 
 	return err;
+}
+
+int send_recv_data(int lfd, int fd, uint32_t total_bytes)
+{
+	return __send_recv_data(lfd, fd, total_bytes, NULL);
+}
+
+int send_recv_data_with_mptcp_stats(int lfd, int fd, uint32_t total_bytes,
+				    struct mptcp_test_stats *stats)
+{
+	if (!stats)
+		return -EINVAL;
+
+	memset(stats, 0, sizeof(*stats));
+	return __send_recv_data(lfd, fd, total_bytes, stats);
 }
 
 int tc_prog_attach(const char *dev, int ingress_fd, int egress_fd)

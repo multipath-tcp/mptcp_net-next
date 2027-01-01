@@ -102,6 +102,22 @@ struct nstoken;
 struct nstoken *open_netns(const char *name);
 void close_netns(struct nstoken *token);
 int send_recv_data(int lfd, int fd, uint32_t total_bytes);
+
+#define MAX_MPTCP_TEST_SUBFLOWS 8
+
+struct mptcp_subflow_test_stats {
+	struct sockaddr_storage local_addr;
+	struct sockaddr_storage remote_addr;
+	__u64 bytes_sent;
+};
+
+struct mptcp_test_stats {
+	__u32 num_subflows;
+	struct mptcp_subflow_test_stats subflows[MAX_MPTCP_TEST_SUBFLOWS];
+};
+
+int send_recv_data_with_mptcp_stats(int lfd, int fd, uint32_t total_bytes,
+				    struct mptcp_test_stats *stats);
 int make_netns(const char *name);
 int remove_netns(const char *name);
 
