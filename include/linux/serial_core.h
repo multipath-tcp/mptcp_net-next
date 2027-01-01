@@ -430,7 +430,6 @@ typedef unsigned int __bitwise upstat_t;
 enum uart_iotype {
 	UPIO_UNKNOWN	= -1,
 	UPIO_PORT	= SERIAL_IO_PORT,	/* 8b I/O port access */
-	UPIO_HUB6	= SERIAL_IO_HUB6,	/* Hub6 ISA card */
 	UPIO_MEM	= SERIAL_IO_MEM,	/* driver-specific */
 	UPIO_MEM32	= SERIAL_IO_MEM32,	/* 32b little endian */
 	UPIO_AU		= SERIAL_IO_AU,		/* Au1x00 and RT288x type IO */
@@ -461,7 +460,7 @@ struct uart_port {
 					       unsigned int quot,
 					       unsigned int quot_frac);
 	int			(*get_rxtrig)(struct uart_port *port);
-	int			(*set_rxtrig)(struct uart_port *port, unsigned char bytes);
+	int			(*set_rxtrig)(struct uart_port *port, u16 bytes);
 	int			(*startup)(struct uart_port *port);
 	void			(*shutdown)(struct uart_port *port);
 	void			(*throttle)(struct uart_port *port);
@@ -590,7 +589,6 @@ struct uart_port {
 	unsigned char		has_sysrq;
 	unsigned char		sysrq_seq;		/* index in sysrq_toggle_seq */
 
-	unsigned char		hub6;			/* this should be in the 8250 driver */
 	unsigned char		suspended;
 	unsigned char		console_reinit;
 	const char		*name;			/* port name */
@@ -665,23 +663,21 @@ static inline bool __uart_port_using_nbcon(struct uart_port *up)
 	return true;
 }
 
-/* Only for internal port lock wrapper usage. */
+/*
+ * Only for internal port lock wrapper usage.
+ *
+ * The wrappers must not spin for ownership while holding the port lock. A
+ * request at NBCON_PRIO_NORMAL is refused for as long as another CPU is in
+ * panic, so the wait is unbounded. The wrappers drop the lock between
+ * attempts, so re-test __uart_port_using_nbcon() each time. The console can
+ * be unregistered while the lock is not held.
+ */
 static inline bool __uart_port_nbcon_try_acquire(struct uart_port *up)
 {
 	if (!__uart_port_using_nbcon(up))
 		return true;
 
 	return nbcon_device_try_acquire(up->cons);
-}
-
-/* Only for internal port lock wrapper usage. */
-static inline void __uart_port_nbcon_acquire(struct uart_port *up)
-{
-	if (!__uart_port_using_nbcon(up))
-		return;
-
-	while (!nbcon_device_try_acquire(up->cons))
-		cpu_relax();
 }
 
 /* Only for internal port lock wrapper usage. */
@@ -700,7 +696,11 @@ static inline void __uart_port_nbcon_release(struct uart_port *up)
 static inline void uart_port_lock(struct uart_port *up)
 {
 	spin_lock(&up->lock);
-	__uart_port_nbcon_acquire(up);
+	while (!__uart_port_nbcon_try_acquire(up)) {
+		spin_unlock(&up->lock);
+		cpu_relax();
+		spin_lock(&up->lock);
+	}
 }
 
 /**
@@ -710,7 +710,11 @@ static inline void uart_port_lock(struct uart_port *up)
 static inline void uart_port_lock_irq(struct uart_port *up)
 {
 	spin_lock_irq(&up->lock);
-	__uart_port_nbcon_acquire(up);
+	while (!__uart_port_nbcon_try_acquire(up)) {
+		spin_unlock_irq(&up->lock);
+		cpu_relax();
+		spin_lock_irq(&up->lock);
+	}
 }
 
 /**
@@ -721,7 +725,11 @@ static inline void uart_port_lock_irq(struct uart_port *up)
 static inline void uart_port_lock_irqsave(struct uart_port *up, unsigned long *flags)
 {
 	spin_lock_irqsave(&up->lock, *flags);
-	__uart_port_nbcon_acquire(up);
+	while (!__uart_port_nbcon_try_acquire(up)) {
+		spin_unlock_irqrestore(&up->lock, *flags);
+		cpu_relax();
+		spin_lock_irqsave(&up->lock, *flags);
+	}
 }
 
 /**
@@ -1127,6 +1135,7 @@ void uart_parse_options(const char *options, int *baud, int *parity, int *bits,
 int uart_set_options(struct uart_port *port, struct console *co, int baud,
 		     int parity, int bits, int flow);
 struct tty_driver *uart_console_device(struct console *co, int *index);
+struct uart_port *uart_console_port(struct console *co);
 void uart_console_write(struct uart_port *port, const char *s,
 			unsigned int count,
 			void (*putchar)(struct uart_port *, unsigned char));
@@ -1134,6 +1143,10 @@ void uart_console_write(struct uart_port *port, const char *s,
 /*
  * Port/driver registration/removal
  */
+
+/* Set uart_port.line to this to have uart_add_one_port() pick a free line */
+#define UART_LINE_AUTO		UINT_MAX
+
 int uart_register_driver(struct uart_driver *uart);
 void uart_unregister_driver(struct uart_driver *uart);
 int uart_add_one_port(struct uart_driver *reg, struct uart_port *port);
