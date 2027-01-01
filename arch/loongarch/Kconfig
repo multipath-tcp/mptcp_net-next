@@ -10,6 +10,7 @@ config LOONGARCH
 	select ACPI_PPTT if ACPI
 	select ACPI_SYSTEM_POWER_STATES_SUPPORT	if ACPI
 	select ARCH_BINFMT_ELF_STATE
+	select ARCH_DEFAULT_CRASH_DUMP if 64BIT
 	select ARCH_NEEDS_DEFER_KASAN
 	select ARCH_DISABLE_KASAN_INLINE
 	select ARCH_ENABLE_MEMORY_HOTPLUG
@@ -20,6 +21,7 @@ config LOONGARCH
 	select ARCH_HAS_DEBUG_VM_PGTABLE
 	select ARCH_HAS_FAST_MULTIPLIER
 	select ARCH_HAS_FORTIFY_SOURCE
+	select ARCH_HAS_GENERIC_CRASHKERNEL_RESERVATION if CRASH_RESERVE
 	select ARCH_HAS_KCOV
 	select ARCH_HAS_KERNEL_FPU_SUPPORT if 64BIT && CPU_HAS_FPU
 	select ARCH_HAS_NMI_SAFE_THIS_CPU_OPS
@@ -63,8 +65,11 @@ config LOONGARCH
 	select ARCH_STACKWALK
 	select ARCH_SUPPORTS_ACPI
 	select ARCH_SUPPORTS_ATOMIC_RMW
+	select ARCH_SUPPORTS_CRASH_DUMP if 64BIT
 	select ARCH_SUPPORTS_HUGETLBFS if 64BIT
 	select ARCH_SUPPORTS_INT128 if CC_HAS_INT128
+	select ARCH_SUPPORTS_KEXEC
+	select ARCH_SUPPORTS_KEXEC_FILE if 64BIT
 	select ARCH_SUPPORTS_LTO_CLANG
 	select ARCH_SUPPORTS_LTO_CLANG_THIN
 	select ARCH_SUPPORTS_MSEAL_SYSTEM_MAPPINGS
@@ -119,6 +124,7 @@ config LOONGARCH
 	select HAVE_ARCH_JUMP_LABEL
 	select HAVE_ARCH_JUMP_LABEL_RELATIVE
 	select HAVE_ARCH_KASAN if 64BIT
+	select HAVE_ARCH_KASAN_VMALLOC if 64BIT
 	select HAVE_ARCH_KFENCE if 64BIT
 	select HAVE_ARCH_KGDB if PERF_EVENTS
 	select HAVE_ARCH_KSTACK_ERASE
@@ -186,6 +192,7 @@ config LOONGARCH
 	select HOTPLUG_SMT if HOTPLUG_CPU
 	select IRQ_FORCED_THREADING
 	select IRQ_LOONGARCH_CPU
+	select KASAN_VMALLOC if KASAN
 	select LOCK_MM_AND_FIND_VMA
 	select MMU_GATHER_MERGE_VMAS if MMU
 	select MODULES_USE_ELF_RELA if MODULES
@@ -586,22 +593,6 @@ config ARCH_IOREMAP
 	  protection support. However, you can enable LoongArch DMW-based
 	  ioremap() for better performance.
 
-config ARCH_WRITECOMBINE
-	bool "Enable WriteCombine (WUC) for ioremap()"
-	help
-	  LoongArch maintains cache coherency in hardware, but when paired
-	  with LS7A chipsets the WUC attribute (Weak-ordered UnCached, which
-	  is similar to WriteCombine) is out of the scope of cache coherency
-	  machanism for PCIe devices (this is a PCIe protocol violation, which
-	  may be fixed in newer chipsets).
-
-	  This means WUC can only used for write-only memory regions now, so
-	  this option is disabled by default, making WUC silently fallback to
-	  SUC for ioremap(). You can enable this option if the kernel is ensured
-	  to run on hardware without this bug.
-
-	  You can override this setting via writecombine=on/off boot parameter.
-
 config ARCH_STRICT_ALIGN
 	bool "Enable -mstrict-align to prevent unaligned accesses" if EXPERT
 	default y
@@ -677,32 +668,17 @@ config CPU_HAS_PREFETCH
 	bool
 	default y
 
-config ARCH_SUPPORTS_KEXEC
-	def_bool y
-
-config ARCH_SUPPORTS_KEXEC_FILE
-	def_bool 64BIT
-
 config ARCH_SELECTS_KEXEC_FILE
 	def_bool 64BIT
 	depends on KEXEC_FILE
 	select KEXEC_ELF
 	select RELOCATABLE
-	select HAVE_IMA_KEXEC if IMA
-
-config ARCH_SUPPORTS_CRASH_DUMP
-	def_bool 64BIT
-
-config ARCH_DEFAULT_CRASH_DUMP
-	def_bool 64BIT
+	select HAVE_IMA_KEXEC_OF if IMA
 
 config ARCH_SELECTS_CRASH_DUMP
 	def_bool 64BIT
 	depends on CRASH_DUMP
 	select RELOCATABLE
-
-config ARCH_HAS_GENERIC_CRASHKERNEL_RESERVATION
-	def_bool CRASH_RESERVE
 
 config RELOCATABLE
 	bool "Relocatable kernel"
