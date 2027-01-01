@@ -381,6 +381,8 @@ struct sk_buff *hsr_create_tagged_frame(struct hsr_frame_info *frame,
 struct sk_buff *prp_create_tagged_frame(struct hsr_frame_info *frame,
 					struct hsr_port *port)
 {
+	int min_size = frame->is_vlan ? VLAN_ETH_ZLEN : ETH_ZLEN;
+	int tailroom = HSR_HLEN;
 	struct sk_buff *skb;
 
 	if (frame->skb_prp) {
@@ -397,8 +399,14 @@ struct sk_buff *prp_create_tagged_frame(struct hsr_frame_info *frame,
 		return skb_clone(frame->skb_std, GFP_ATOMIC);
 	}
 
+	/* prp_fill_rct() pads short frames before it appends the RCT, so the
+	 * copy needs tailroom for both.
+	 */
+	if (frame->skb_std->len < min_size)
+		tailroom += min_size - frame->skb_std->len;
+
 	skb = skb_copy_expand(frame->skb_std, skb_headroom(frame->skb_std),
-			      skb_tailroom(frame->skb_std) + HSR_HLEN,
+			      skb_tailroom(frame->skb_std) + tailroom,
 			      GFP_ATOMIC);
 	return prp_fill_rct(skb, frame, port);
 }
