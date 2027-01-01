@@ -7,7 +7,7 @@ $schema: http://devicetree.org/meta-schemas/core.yaml#
 title: Maxim MAX310X Advanced Universal Asynchronous Receiver-Transmitter (UART)
 
 maintainers:
-  - Hugo Villeneuve <hvilleneuve@dimonoff.com>
+  - Hugo Villeneuve <hugo@hugovil.com>
 
 description:
   The MAX310X is a family of SPI/I2C UARTs with one (max3107, max3108),
@@ -67,7 +67,6 @@ allOf:
     then:
       allOf:
         - $ref: /schemas/serial/serial.yaml#
-        - $ref: /schemas/serial/rs485.yaml#
 
   - if:
       properties:
@@ -88,7 +87,6 @@ allOf:
           description: A single UART channel of the chip.
           allOf:
             - $ref: /schemas/serial/serial.yaml#
-            - $ref: /schemas/serial/rs485.yaml#
           properties:
             reg:
               description: UART channel number on the chip.

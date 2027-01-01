@@ -33,11 +33,15 @@ struct io_provide_buf {
 	__u16				bid;
 };
 
-static bool io_kbuf_inc_commit(struct io_buffer_list *bl, int len)
+static bool io_kbuf_inc_commit(struct io_kiocb *req, struct io_buffer_list *bl,
+			       int len)
 {
 	/* No data consumed, return false early to avoid consuming the buffer */
 	if (!len)
 		return false;
+
+	if (bl->inc_align_mask)
+		io_req_set_flags(req, REQ_F_BUF_PADDED);
 
 	while (len) {
 		struct io_uring_buf *buf;
@@ -46,6 +50,12 @@ static bool io_kbuf_inc_commit(struct io_buffer_list *bl, int len)
 		buf = io_ring_head_to_buf(bl->buf_ring, bl->head, bl->mask);
 		buf_len = READ_ONCE(buf->len);
 		this_len = min_t(u32, len, buf_len);
+		len -= this_len;
+		/*
+		 * Charge the padding to the buffer, but not to the transfer.
+		 * The mask is 0 if no alignment was asked for.
+		 */
+		this_len = min_t(u32, ALIGN(this_len, bl->inc_align_mask + 1), buf_len);
 		buf_len -= this_len;
 		/* Stop looping for invalid buffer length of 0 */
 		if (buf_len > bl->min_left_sub_one || !this_len) {
@@ -55,7 +65,6 @@ static bool io_kbuf_inc_commit(struct io_buffer_list *bl, int len)
 		}
 		WRITE_ONCE(buf->len, 0);
 		bl->head++;
-		len -= this_len;
 	}
 	return true;
 }
@@ -66,12 +75,12 @@ bool io_kbuf_commit(struct io_kiocb *req,
 	if (unlikely(!(req->flags & REQ_F_BUFFERS_COMMIT)))
 		return true;
 
-	req->flags &= ~REQ_F_BUFFERS_COMMIT;
+	io_req_clear_flags(req, REQ_F_BUFFERS_COMMIT);
 
 	if (unlikely(len < 0))
 		return true;
 	if (bl->flags & IOBL_INC)
-		return io_kbuf_inc_commit(bl, len);
+		return io_kbuf_inc_commit(req, bl, len);
 	bl->head += nr;
 	return true;
 }
@@ -101,7 +110,7 @@ void io_kbuf_drop_legacy(struct io_kiocb *req)
 {
 	if (WARN_ON_ONCE(!(req->flags & REQ_F_BUFFER_SELECTED)))
 		return;
-	req->flags &= ~REQ_F_BUFFER_SELECTED;
+	io_req_clear_flags(req, REQ_F_BUFFER_SELECTED);
 	kfree(req->kbuf);
 	req->kbuf = NULL;
 }
@@ -126,7 +135,7 @@ bool io_kbuf_recycle_legacy(struct io_kiocb *req, unsigned issue_flags)
 	} else {
 		kfree(buf);
 	}
-	req->flags &= ~REQ_F_BUFFER_SELECTED;
+	io_req_clear_flags(req, REQ_F_BUFFER_SELECTED);
 	req->kbuf = NULL;
 
 	io_ring_submit_unlock(ctx, issue_flags);
@@ -137,6 +146,7 @@ static void __user *io_provided_buffer_select(struct io_kiocb *req, size_t *len,
 					      struct io_buffer_list *bl)
 {
 	if (!list_empty(&bl->buf_list)) {
+		io_req_flags_t flags = REQ_F_BUFFER_SELECTED;
 		struct io_buffer *kbuf;
 
 		kbuf = list_first_entry(&bl->buf_list, struct io_buffer, list);
@@ -145,8 +155,8 @@ static void __user *io_provided_buffer_select(struct io_kiocb *req, size_t *len,
 		if (*len == 0 || *len > kbuf->len)
 			*len = kbuf->len;
 		if (list_empty(&bl->buf_list))
-			req->flags |= REQ_F_BL_EMPTY;
-		req->flags |= REQ_F_BUFFER_SELECTED;
+			flags |= REQ_F_BL_EMPTY;
+		io_req_set_flags(req, flags);
 		req->kbuf = kbuf;
 		req->buf_index = kbuf->bid;
 		return u64_to_user_ptr(kbuf->addr);
@@ -205,24 +215,26 @@ static struct io_br_sel io_ring_buffer_select(struct io_kiocb *req, size_t *len,
 		return sel;
 
 	if ((__u16)(head + 1) == tail)
-		req->flags |= REQ_F_BL_EMPTY;
+		io_req_set_flags(req, REQ_F_BL_EMPTY);
 
 	buf = io_ring_head_to_buf(br, head, bl->mask);
 	buf_len = READ_ONCE(buf->len);
 	if (*len == 0 || *len > buf_len)
 		*len = buf_len;
+	/* ring provided buffers can be up to 4G, the commit takes an int */
+	*len = min_t(size_t, *len, MAX_RW_COUNT);
 	sel.addr = u64_to_user_ptr(READ_ONCE(buf->addr));
 	if (unlikely(!access_ok(sel.addr, *len))) {
 		sel.addr = NULL;
 		return sel;
 	}
-	req->flags |= REQ_F_BUFFER_RING | REQ_F_BUFFERS_COMMIT;
+	io_req_set_flags(req, REQ_F_BUFFER_RING | REQ_F_BUFFERS_COMMIT);
 	req->buf_index = READ_ONCE(buf->bid);
 	sel.buf_list = bl;
 
 	if (io_should_commit(req, issue_flags)) {
 		if (!io_kbuf_commit(req, sel.buf_list, *len, 1))
-			req->flags |= REQ_F_BUF_MORE;
+			io_req_set_flags(req, REQ_F_BUF_MORE);
 		sel.buf_list = NULL;
 	}
 	return sel;
@@ -255,6 +267,7 @@ static int io_ring_buffers_peek(struct io_kiocb *req, struct buf_sel_arg *arg,
 				struct io_buffer_list *bl)
 {
 	struct io_uring_buf_ring *br = bl->buf_ring;
+	io_req_flags_t flags = REQ_F_BUFFER_RING;
 	struct iovec *org_iovs = arg->iovs;
 	struct iovec *iov = arg->iovs;
 	int nr_iovs = arg->nr_iovs;
@@ -288,7 +301,7 @@ static int io_ring_buffers_peek(struct io_kiocb *req, struct buf_sel_arg *arg,
 	 * a speculative peek operation.
 	 */
 	if (arg->mode & KBUF_MODE_EXPAND && nr_avail > nr_iovs && arg->max_len) {
-		iov = kmalloc_objs(struct iovec, nr_avail);
+		iov = kmalloc_objs(struct iovec, nr_avail, GFP_KERNEL_ACCOUNT);
 		if (unlikely(!iov))
 			return -ENOMEM;
 		arg->iovs = iov;
@@ -338,9 +351,9 @@ static int io_ring_buffers_peek(struct io_kiocb *req, struct buf_sel_arg *arg,
 		kfree(org_iovs);
 
 	if (head == tail)
-		req->flags |= REQ_F_BL_EMPTY;
+		flags |= REQ_F_BL_EMPTY;
 
-	req->flags |= REQ_F_BUFFER_RING;
+	io_req_set_flags(req, flags);
 	return iov - arg->iovs;
 }
 
@@ -365,9 +378,10 @@ int io_buffers_select(struct io_kiocb *req, struct buf_sel_arg *arg,
 		 * committed them, they cannot be put back in the queue.
 		 */
 		if (ret > 0) {
-			req->flags |= REQ_F_BUFFERS_COMMIT | REQ_F_BL_NO_RECYCLE;
+			io_req_set_flags(req, REQ_F_BUFFERS_COMMIT |
+					      REQ_F_BL_NO_RECYCLE);
 			if (!io_kbuf_commit(req, sel->buf_list, arg->out_len, ret))
-				req->flags |= REQ_F_BUF_MORE;
+				io_req_set_flags(req, REQ_F_BUF_MORE);
 		}
 	} else {
 		arg->out_len = arg->max_len;
@@ -397,7 +411,7 @@ int io_buffers_peek(struct io_kiocb *req, struct buf_sel_arg *arg,
 	if (bl->flags & IOBL_BUF_RING) {
 		ret = io_ring_buffers_peek(req, arg, bl);
 		if (ret > 0)
-			req->flags |= REQ_F_BUFFERS_COMMIT;
+			io_req_set_flags(req, REQ_F_BUFFERS_COMMIT);
 		sel->buf_list = bl;
 		return ret;
 	}
@@ -417,7 +431,7 @@ static inline bool __io_put_kbuf_ring(struct io_kiocb *req,
 	if (ret && (req->flags & REQ_F_BUF_MORE))
 		ret = false;
 
-	req->flags &= ~(REQ_F_BUFFER_RING | REQ_F_BUF_MORE);
+	io_req_clear_flags(req, REQ_F_BUFFER_RING | REQ_F_BUF_MORE);
 	return ret;
 }
 
@@ -627,8 +641,6 @@ int io_manage_buffers_legacy(struct io_kiocb *req, unsigned int issue_flags)
 	ret = __io_manage_buffers_legacy(req, bl);
 	io_ring_submit_unlock(ctx, issue_flags);
 
-	if (ret < 0)
-		req_set_fail(req);
 	io_req_set_res(req, ret, 0);
 	return IOU_COMPLETE;
 }
@@ -647,7 +659,7 @@ int io_register_pbuf_ring(struct io_ring_ctx *ctx, void __user *arg)
 
 	if (copy_from_user(&reg, arg, sizeof(reg)))
 		return -EFAULT;
-	if (!mem_is_zero(reg.resv, sizeof(reg.resv)))
+	if (reg.resv2 || !mem_is_zero(reg.resv, sizeof(reg.resv)))
 		return -EINVAL;
 	if (reg.flags & ~(IOU_PBUF_RING_MMAP | IOU_PBUF_RING_INC))
 		return -EINVAL;
@@ -660,6 +672,13 @@ int io_register_pbuf_ring(struct io_ring_ctx *ctx, void __user *arg)
 	/* minimum left byte count is a property of incremental buffers */
 	if (!(reg.flags & IOU_PBUF_RING_INC) && reg.min_left)
 		return -EINVAL;
+	/* consumption alignment, must be a power of 2 */
+	if (reg.inc_align) {
+		if (!(reg.flags & IOU_PBUF_RING_INC))
+			return -EINVAL;
+		if (!is_power_of_2(reg.inc_align))
+			return -EINVAL;
+	}
 
 	bl = io_buffer_get_list(ctx, reg.bgid);
 	if (bl) {
@@ -709,6 +728,8 @@ int io_register_pbuf_ring(struct io_ring_ctx *ctx, void __user *arg)
 	bl->buf_ring = br;
 	if (reg.min_left)
 		bl->min_left_sub_one = reg.min_left - 1;
+	if (reg.inc_align)
+		bl->inc_align_mask = reg.inc_align - 1;
 	if (reg.flags & IOU_PBUF_RING_INC)
 		bl->flags |= IOBL_INC;
 	ret = io_buffer_add_list(ctx, bl, reg.bgid);
@@ -729,7 +750,7 @@ int io_unregister_pbuf_ring(struct io_ring_ctx *ctx, void __user *arg)
 
 	if (copy_from_user(&reg, arg, sizeof(reg)))
 		return -EFAULT;
-	if (!mem_is_zero(reg.resv, sizeof(reg.resv)) || reg.flags)
+	if (reg.resv2 || !mem_is_zero(reg.resv, sizeof(reg.resv)) || reg.flags)
 		return -EINVAL;
 
 	bl = io_buffer_get_list(ctx, reg.bgid);

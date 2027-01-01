@@ -242,6 +242,19 @@ static inline void io_poll_execute(struct io_kiocb *req, int res,
 }
 
 /*
+ * io_poll_wake() removes the entry of a one-shot poll that it got a mask for,
+ * but not one that was woken without a mask. Must own the request.
+ */
+static bool io_poll_still_queued(struct io_kiocb *req)
+{
+	struct io_poll *poll = io_poll_get_double(req);
+
+	if (poll && !READ_ONCE(poll->head))
+		return false;
+	return READ_ONCE(io_poll_get_single(req)->head);
+}
+
+/*
  * All poll tw should go through this. Checks for poll events, manages
  * references, does rewait, etc.
  *
@@ -303,8 +316,12 @@ static int io_poll_check_events(struct io_kiocb *req, io_tw_token_t tw)
 			 * should be safe and attempt a reissue.
 			 */
 			if (unlikely(!req->cqe.res)) {
-				/* Multishot armed need not reissue */
-				if (!(events & EPOLLONESHOT))
+				/*
+				 * Multishot armed need not reissue, and neither
+				 * does a request that no wakeup has removed.
+				 */
+				if (!(events & EPOLLONESHOT) ||
+				    io_poll_still_queued(req))
 					continue;
 				return IOU_POLL_REISSUE;
 			}
@@ -448,13 +465,14 @@ static int io_poll_wake(struct wait_queue_entry *wait, unsigned mode, int sync,
 		if (mask && poll->events & EPOLLONESHOT) {
 			io_poll_remove_waitq(poll);
 			if (wqe_is_double(wait))
-				req->flags &= ~REQ_F_DOUBLE_POLL;
+				io_req_clear_flags(req, REQ_F_DOUBLE_POLL);
 			else
-				req->flags &= ~REQ_F_SINGLE_POLL;
+				io_req_clear_flags(req, REQ_F_SINGLE_POLL);
 		}
 		__io_poll_execute(req, mask, IOU_F_TWQ_IN_WAKE);
+		return 1;
 	}
-	return 1;
+	return 0;
 }
 
 /* fails only when polling is already completing by the first entry */
@@ -473,10 +491,12 @@ static bool io_poll_double_prepare(struct io_kiocb *req)
 	 * is not going to be run, so there are no races with it.
 	 */
 	if (head) {
+		io_req_flags_t flags = REQ_F_DOUBLE_POLL;
+
 		spin_lock_irq(&head->lock);
-		req->flags |= REQ_F_DOUBLE_POLL;
 		if (req->opcode == IORING_OP_POLL_ADD)
-			req->flags |= REQ_F_ASYNC_DATA;
+			flags |= REQ_F_ASYNC_DATA;
+		io_req_set_flags(req, flags);
 		spin_unlock_irq(&head->lock);
 	}
 	rcu_read_unlock();
@@ -526,7 +546,7 @@ static void __io_queue_proc(struct io_poll *poll, struct io_poll_table *pt,
 		*poll_ptr = poll;
 	} else {
 		/* fine to modify, there is no poll queued to race with us */
-		req->flags |= REQ_F_SINGLE_POLL;
+		io_req_set_flags(req, REQ_F_SINGLE_POLL);
 	}
 
 	pt->nr_entries++;
@@ -605,7 +625,7 @@ static int __io_arm_poll_handler(struct io_kiocb *req,
 	 * come in.
 	 */
 	if (poll->events & EPOLLEXCLUSIVE)
-		req->flags |= REQ_F_POLL_NO_LAZY;
+		io_req_set_flags(req, REQ_F_POLL_NO_LAZY);
 
 	mask = vfs_poll(req->file, &ipt->pt) & poll->events;
 
@@ -693,12 +713,15 @@ static struct async_poll *io_req_alloc_apoll(struct io_kiocb *req,
 		apoll = req->apoll;
 		kfree(apoll->double_poll);
 	} else {
-		if (!(issue_flags & IO_URING_F_UNLOCKED))
-			apoll = io_cache_alloc(&ctx->apoll_cache, GFP_ATOMIC);
-		else
+		if (!(issue_flags & IO_URING_F_UNLOCKED)) {
+			if (!io_cache_alloc(&ctx->apoll_cache, GFP_ATOMIC,
+					    (void **)&apoll))
+				return NULL;
+		} else {
 			apoll = kmalloc_obj(*apoll, GFP_ATOMIC);
-		if (!apoll)
-			return NULL;
+			if (!apoll)
+				return NULL;
+		}
 		apoll->poll.retries = APOLL_MAX_RETRY;
 	}
 	apoll->double_poll = NULL;
@@ -723,8 +746,8 @@ int io_arm_apoll(struct io_kiocb *req, unsigned issue_flags, __poll_t mask)
 	apoll = io_req_alloc_apoll(req, issue_flags);
 	if (!apoll)
 		return IO_APOLL_ABORTED;
-	req->flags &= ~(REQ_F_SINGLE_POLL | REQ_F_DOUBLE_POLL);
-	req->flags |= REQ_F_POLLED;
+	io_req_switch_flags(req, REQ_F_SINGLE_POLL | REQ_F_DOUBLE_POLL,
+			    REQ_F_POLLED);
 	ipt.pt._qproc = io_async_queue_proc;
 
 	ret = __io_arm_poll_handler(req, &apoll->poll, &ipt, mask, issue_flags);
@@ -741,7 +764,7 @@ int io_arm_poll_handler(struct io_kiocb *req, unsigned issue_flags)
 
 	if (!def->pollin && !def->pollout)
 		return IO_APOLL_ABORTED;
-	if (!io_file_can_poll(req))
+	if (!io_file_can_poll(req) || (req->flags & REQ_F_NO_APOLL))
 		return IO_APOLL_ABORTED;
 
 	if (def->pollin) {
@@ -980,7 +1003,7 @@ int io_poll_add(struct io_kiocb *req, unsigned int issue_flags)
 	 */
 	if (req_has_async_data(req))
 		io_req_async_data_free(req);
-	req->flags &= ~(REQ_F_SINGLE_POLL | REQ_F_DOUBLE_POLL);
+	io_req_clear_flags(req, REQ_F_SINGLE_POLL | REQ_F_DOUBLE_POLL);
 
 	ret = __io_arm_poll_handler(req, poll, &ipt, poll->events, issue_flags);
 	if (ret > 0) {

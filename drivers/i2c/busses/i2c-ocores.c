@@ -12,12 +12,12 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/err.h>
-#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/errno.h>
 #include <linux/platform_device.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
+#include <linux/units.h>
 #include <linux/wait.h>
 #include <linux/platform_data/i2c-ocores.h>
 #include <linux/slab.h>
@@ -540,9 +540,9 @@ static int ocores_i2c_of_probe(struct platform_device *pdev,
 		return dev_err_probe(&pdev->dev, PTR_ERR(i2c->clk),
 				     "devm_clk_get_optional_enabled failed\n");
 
-	i2c->ip_clock_khz = clk_get_rate(i2c->clk) / 1000;
+	i2c->ip_clock_khz = clk_get_rate(i2c->clk) / HZ_PER_KHZ;
 	if (clock_frequency_present)
-		i2c->bus_clock_khz = clock_frequency / 1000;
+		i2c->bus_clock_khz = clock_frequency / HZ_PER_KHZ;
 	if (i2c->ip_clock_khz == 0) {
 		if (of_property_read_u32(np, "opencores,ip-clock-frequency",
 						&val)) {
@@ -551,13 +551,13 @@ static int ocores_i2c_of_probe(struct platform_device *pdev,
 					"Missing required parameter 'opencores,ip-clock-frequency'\n");
 				return -ENODEV;
 			}
-			i2c->ip_clock_khz = clock_frequency / 1000;
+			i2c->ip_clock_khz = clock_frequency / HZ_PER_KHZ;
 			dev_warn(&pdev->dev,
 				 "Deprecated usage of the 'clock-frequency' property, please update to 'opencores,ip-clock-frequency'\n");
 		} else {
-			i2c->ip_clock_khz = val / 1000;
+			i2c->ip_clock_khz = val / HZ_PER_KHZ;
 			if (clock_frequency_present)
-				i2c->bus_clock_khz = clock_frequency / 1000;
+				i2c->bus_clock_khz = clock_frequency / HZ_PER_KHZ;
 		}
 	}
 
@@ -720,14 +720,15 @@ static int ocores_i2c_probe(struct platform_device *pdev)
 static void ocores_i2c_remove(struct platform_device *pdev)
 {
 	struct ocores_i2c *i2c = platform_get_drvdata(pdev);
-	u8 ctrl = oc_getreg(i2c, OCI2C_CONTROL);
-
-	/* disable i2c logic */
-	ctrl &= ~(OCI2C_CTRL_EN | OCI2C_CTRL_IEN);
-	oc_setreg(i2c, OCI2C_CONTROL, ctrl);
+	u8 ctrl;
 
 	/* remove adapter & data */
 	i2c_del_adapter(&i2c->adap);
+
+	/* disable i2c logic */
+	ctrl = oc_getreg(i2c, OCI2C_CONTROL);
+	ctrl &= ~(OCI2C_CTRL_EN | OCI2C_CTRL_IEN);
+	oc_setreg(i2c, OCI2C_CONTROL, ctrl);
 }
 
 static int ocores_i2c_suspend(struct device *dev)
@@ -752,7 +753,7 @@ static int ocores_i2c_resume(struct device *dev)
 	ret = clk_prepare_enable(i2c->clk);
 	if (ret)
 		return dev_err_probe(dev, ret, "clk_prepare_enable failed\n");
-	rate = clk_get_rate(i2c->clk) / 1000;
+	rate = clk_get_rate(i2c->clk) / HZ_PER_KHZ;
 	if (rate)
 		i2c->ip_clock_khz = rate;
 	ret = ocores_init(dev, i2c);
