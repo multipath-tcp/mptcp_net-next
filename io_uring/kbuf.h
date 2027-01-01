@@ -3,7 +3,7 @@
 #define IOU_KBUF_H
 
 #include <uapi/linux/io_uring.h>
-#include <linux/io_uring_types.h>
+#include <linux/io_uring.h>
 
 enum {
 	/* ring mapped provided buffers */
@@ -31,6 +31,13 @@ struct io_buffer_list {
 	__u16 mask;
 
 	__u16 flags;
+
+	/*
+	 * If set, the amount consumed from an incrementally consumed buffer
+	 * is rounded up to a multiple of this mask plus one, so that the
+	 * next use of the buffer starts aligned.
+	 */
+	__u16 inc_align_mask;
 
 	/*
 	 * minimum required amount to be left to reuse an incrementally
@@ -110,7 +117,7 @@ static inline bool io_kbuf_recycle_ring(struct io_kiocb *req,
 					struct io_buffer_list *bl)
 {
 	if (bl) {
-		req->flags &= ~(REQ_F_BUFFER_RING|REQ_F_BUFFERS_COMMIT);
+		io_req_clear_flags(req, REQ_F_BUFFER_RING|REQ_F_BUFFERS_COMMIT);
 		return true;
 	}
 	return false;
