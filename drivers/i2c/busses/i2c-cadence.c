@@ -17,6 +17,7 @@
 #include <linux/pm_runtime.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/reset.h>
+#include <linux/units.h>
 
 /* Register offsets for the I2C device. */
 #define CDNS_I2C_CR_OFFSET		0x00 /* Control Register, RW */
@@ -1602,8 +1603,8 @@ static int cdns_i2c_probe(struct platform_device *pdev)
 	if (ret < 0)
 		goto err_clk_notifier_unregister;
 
-	dev_info(&pdev->dev, "%u kHz mmio %08lx irq %d\n",
-		 id->i2c_clk / 1000, (unsigned long)r_mem->start, irq);
+	dev_info(&pdev->dev, "%lu kHz %pR irq %d\n",
+		 id->i2c_clk / HZ_PER_KHZ, r_mem, irq);
 
 	return 0;
 
@@ -1626,14 +1627,19 @@ err_clk_notifier_unregister:
 static void cdns_i2c_remove(struct platform_device *pdev)
 {
 	struct cdns_i2c *id = platform_get_drvdata(pdev);
+	int ret;
 
-	pm_runtime_disable(&pdev->dev);
-	pm_runtime_set_suspended(&pdev->dev);
-	pm_runtime_dont_use_autosuspend(&pdev->dev);
+	ret = pm_runtime_get_sync(&pdev->dev);
+	if (ret < 0)
+		dev_err(&pdev->dev, "Failed to resume device (%pe)\n", ERR_PTR(ret));
 
 	i2c_del_adapter(&id->adap);
 	clk_notifier_unregister(id->clk, &id->clk_rate_change_nb);
 	reset_control_assert(id->reset);
+
+	pm_runtime_disable(id->dev);
+	pm_runtime_put_noidle(id->dev);
+	pm_runtime_set_suspended(id->dev);
 }
 
 /**
